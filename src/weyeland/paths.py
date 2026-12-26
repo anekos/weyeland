@@ -1,0 +1,44 @@
+"""データやキャッシュの置き場所と、MediaPipe のモデルの取得。"""
+
+import os
+import sys
+import urllib.request
+from pathlib import Path
+
+MODEL_URL = (
+    "https://storage.googleapis.com/mediapipe-models/face_landmarker/"
+    "face_landmarker/float16/latest/face_landmarker.task"
+)
+
+
+def _xdg(var: str, fallback: str) -> Path:
+    base = os.environ.get(var) or str(Path.home() / fallback)
+    return Path(base) / "weyeland"
+
+
+def data_dir() -> Path:
+    return _xdg("XDG_DATA_HOME", ".local/share")
+
+
+def cache_dir() -> Path:
+    return _xdg("XDG_CACHE_HOME", ".cache")
+
+
+def gaze_model_path() -> Path:
+    return data_dir() / "model.json"
+
+
+def samples_path() -> Path:
+    return data_dir() / "samples.jsonl"
+
+
+def face_landmarker_path() -> Path:
+    """Face Landmarker のモデルを返す。なければダウンロードする。"""
+    path = cache_dir() / "face_landmarker.task"
+    if not path.exists():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        print(f"downloading {MODEL_URL} -> {path}", file=sys.stderr)
+        tmp = path.with_suffix(".part")
+        urllib.request.urlretrieve(MODEL_URL, tmp)
+        tmp.rename(path)
+    return path

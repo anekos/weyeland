@@ -2,6 +2,7 @@ from pathlib import Path
 
 import numpy as np
 
+from weyeland import eyes
 from weyeland.eyes import EyeModel, ModelEyes, fit
 from weyeland.features import EYE_IMAGE_LEFT, EYE_IMAGE_RIGHT
 from weyeland.tracker import Observation
@@ -99,3 +100,34 @@ def test_save_and_load(tmp_path: Path) -> None:
     v = _sample("left")
     assert loaded.proba(v) == model.proba(v)
     assert loaded.report == model.report
+
+
+def test_keeps_class_dragged_down_by_one_that_could_not_be_done(monkeypatch) -> None:
+    # 右を閉じようとすると両目が細くなり、右と両目が混ざって両方の正解率が下がる。
+    # 低い順に外すと、両目を先に外し、右も外れて、両目まで失う
+    table = {
+        ("open", "left", "right", "both"): {"right": 0.6, "both": 0.5},
+        ("open", "left", "right"): {"right": 0.7},
+        ("open", "left", "both"): {"both": 0.95},
+        ("open", "left"): {},
+    }
+
+    def fake_cv(x, labels, groups, classes, l2):
+        return {"open": 1.0, "left": 1.0} | table[tuple(classes)]
+
+    monkeypatch.setattr(eyes, "_cv_accuracy", fake_cv)
+    model = fit(*_dataset(rounds=2))
+    assert model.report is not None
+    assert model.report.disabled == ["right"]
+    assert model.classes == ["open", "left", "both"]
+    assert model.report.accuracy["both"] == 0.95
+
+
+def test_skipped_class_is_disabled_without_accuracy() -> None:
+    x, labels, groups = _dataset(rounds=2)
+    keep = [i for i, c in enumerate(labels) if c != "right"]
+    model = fit(x[keep], [labels[i] for i in keep], [groups[i] for i in keep])
+    assert model.report is not None
+    assert model.report.disabled == ["right"]
+    assert "right" not in model.report.accuracy
+    assert model.classes == ["open", "left", "both"]

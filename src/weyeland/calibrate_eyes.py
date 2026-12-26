@@ -46,6 +46,8 @@ LABELS = {"open": "両目開け", "left": "左目", "right": "右目", "both": "
 @dataclass
 class Params:
     rounds: int = 4
+    omit: tuple[str, ...] = ()
+    """記録しない動作 ("left", "right", "both")。できないとわかっているもの"""
     prepare: float = 2.0
     """Space を押してから記録を始めるまで [秒]"""
     record: float = 2.0
@@ -212,7 +214,9 @@ def _show_result(
     report = model.report
     assert report is not None
     acc = "   ".join(
-        f"{LABELS[c]} {report.accuracy.get(c, 0.0) * 100:.0f}%"
+        f"{LABELS[c]} 飛ばした"
+        if c not in report.accuracy
+        else f"{LABELS[c]} {report.accuracy[c] * 100:.0f}%"
         + (" (使わない)" if c in report.disabled else "")
         for c in ("open", "left", "right", "both")
     )
@@ -262,7 +266,7 @@ def run(
             d.place_on(target)
         _wait_start(d, frames)
         beeper = Beeper(d.pg)
-        labels = ["open", "left", "right", "both"]
+        labels = [c for c in ("open", "left", "right", "both") if c not in params.omit]
         steps = []
         for _ in range(params.rounds):
             random.shuffle(labels)

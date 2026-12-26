@@ -290,7 +290,15 @@ def calibrate(
     show_default=True,
     help="開ける、左、右、両目、を何周するか",
 )
-def calibrate_eyes(camera: CameraArgs, monitor: str | None, rounds: int) -> None:
+@click.option(
+    "--skip",
+    type=click.Choice(["left", "right", "both"]),
+    multiple=True,
+    help="記録しない動作。できないとわかっているウインクなど (何度でも指定できる)",
+)
+def calibrate_eyes(
+    camera: CameraArgs, monitor: str | None, rounds: int, skip: tuple[str, ...]
+) -> None:
     """画面の指示に従って目を開け閉めし、目が閉じているかの判定を学習する。
 
     カメラが横にあって顔が斜めに写ると、決め打ちの判定ではウインクがうまく取れない。
@@ -302,11 +310,14 @@ def calibrate_eyes(camera: CameraArgs, monitor: str | None, rounds: int) -> None
     例:
       weyeland calibrate-eyes
       weyeland calibrate-eyes --monitor DP-3 --rounds 6
+      weyeland calibrate-eyes --skip right     右のウインクはできないので飛ばす
     """
     from weyeland import calibrate_eyes as calibrate_eyes_
 
+    if set(skip) == {"left", "right", "both"}:
+        _fail("--skip: 閉じる動作をすべて飛ばすと、何も学習できない")
     hypr = _hyprland(required=False)
-    params = calibrate_eyes_.Params(rounds=rounds)
+    params = calibrate_eyes_.Params(rounds=rounds, omit=skip)
     _with_camera(
         camera,
         lambda cam, tracker: calibrate_eyes_.run(

@@ -172,20 +172,40 @@ def fit(
         raise ValueError("no samples with both eyes open")
     classes = [c for c in CLASSES if c in labels]
     disabled: list[str] = [c for c in CLASSES if c not in labels]
-    accuracy: dict[str, float] = {}
-    while True:
+
+    def evaluate(classes: list[str]) -> dict[str, float]:
         keep = [i for i, c in enumerate(labels) if c in classes]
-        xs = x[keep]
-        ls = [labels[i] for i in keep]
-        gs = [groups[i] for i in keep]
-        acc = _cv_accuracy(xs, ls, gs, classes, l2)
-        accuracy |= acc
+        return _cv_accuracy(
+            x[keep],
+            [labels[i] for i in keep],
+            [groups[i] for i in keep],
+            classes,
+            l2,
+        )
+
+    def passing(acc: dict[str, float]) -> int:
+        return sum(1 for c, v in acc.items() if c != "open" and v >= min_accuracy)
+
+    acc = evaluate(classes)
+    accuracy: dict[str, float] = dict(acc)
+    while True:
         bad = [c for c in classes if c != "open" and acc[c] < min_accuracy]
         if not bad:
             break
-        worst = min(bad, key=lambda c: acc[c])
-        classes.remove(worst)
-        disabled.append(worst)
+        # できない動作が他のクラスと混ざると、そのクラスの正解率まで下がる。
+        # 低い順に外すだけだと巻き添えで外れることがあるので、候補を 1 つずつ外して試し、
+        # 基準を満たすクラスがいちばん多く残る外し方を選ぶ (同じなら正解率の低いほう)
+        trials = []
+        for c in bad:
+            rest = [k for k in classes if k != c]
+            trials.append((c, rest, evaluate(rest)))
+        before = acc
+        c, classes, acc = max(trials, key=lambda tr: (passing(tr[2]), -before[tr[0]]))
+        disabled.append(c)
+        accuracy |= acc
+    keep = [i for i, c in enumerate(labels) if c in classes]
+    xs = x[keep]
+    ls = [labels[i] for i in keep]
     mean, std, w = _fit(xs, ls, classes, l2)
     report = EyeReport(
         accuracy={c: round(v, 3) for c, v in accuracy.items()},

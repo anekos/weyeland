@@ -371,7 +371,33 @@ class Hyprland:
             verify_always=False,
         )
 
+    def focus_monitor(self, name: str) -> None:
+        def check() -> bool:
+            return any(m.name == name and m.focused for m in self.monitors())
+
+        self._try(
+            "focus_monitor",
+            [("lua", f"dispatch hl.dsp.focus({{ monitor = {lua_str(name)} }})")],
+            [("legacy", f"dispatch focusmonitor {name}")],
+            check,
+        )
+
     def focus_window(self, address: str) -> None:
+        """ウィンドウにフォーカスを移す。
+
+        Hyprland は、フォーカス中のモニタ以外で表示されている special ワークスペースの
+        ウィンドウにフォーカスを移すと、その special をフォーカス中のモニタへ引っ越させる
+        (Actions::focus が changeWorkspace を呼び、フォーカス中のモニタに setSpecialWorkspace
+        する)。そうならないよう、先に special を出しているモニタへフォーカスを移しておく。
+        """
+        target = self.client(address)
+        if target is not None and target.workspace.startswith("special:"):
+            owner = next(
+                (m for m in self.monitors() if m.special_workspace == target.workspace),
+                None,
+            )
+            if owner is not None and not owner.focused:
+                self.focus_monitor(owner.name)
         win = lua_str("address:" + address)
 
         def check() -> bool:

@@ -169,3 +169,90 @@ def test_lua_string_escape():
     with pytest.raises(HyprlandError):
         h.move_to_workspace_silent("0xabc", 'we"ird')
     assert any(r'workspace = "name:we\"ird"' in c for c in h.sent)
+
+
+class SpecialHyprland(Hyprland):
+    """special の引っ越しを再現する偽の Hyprland (Lua モード)。
+
+    本物と同じく、フォーカス中のモニタ以外に出ている special のウィンドウにフォーカスすると、
+    special がフォーカス中のモニタへ移る。
+    """
+
+    def __init__(self) -> None:
+        super().__init__(Path("/nonexistent"))
+        self.verify_timeout = 0.05
+        self.focused_monitor = "B"
+        self.special_on = "A"
+        self.active = "0xregular"
+        self.sent: list[str] = []
+
+    def _monitor(self, name: str, x: int):
+        return {
+            "name": name,
+            "x": x,
+            "y": 0,
+            "width": 1000,
+            "height": 1000,
+            "scale": 1.0,
+            "transform": 0,
+            "focused": self.focused_monitor == name,
+            "activeWorkspace": {"id": 1 if name == "A" else 2, "name": name.lower()},
+            "specialWorkspace": {
+                "name": "special:term" if self.special_on == name else ""
+            },
+        }
+
+    def _client(self, address: str, ws: str):
+        return {
+            "address": address,
+            "at": [0, 0],
+            "size": [1, 1],
+            "pid": 1,
+            "workspace": {"name": ws},
+        }
+
+    def request(self, command: str) -> str:
+        if command.startswith("j/"):
+            what = command[2:]
+            if what == "monitors":
+                return json.dumps([self._monitor("A", 0), self._monitor("B", 1000)])
+            if what == "clients":
+                return json.dumps(
+                    [
+                        self._client("0xspecial", "special:term"),
+                        self._client("0xregular", "b"),
+                    ]
+                )
+            if what == "activewindow":
+                return json.dumps(self._client(self.active, "x"))
+            raise AssertionError(command)
+        self.sent.append(command)
+        if "no_op" in command:
+            return "ok"
+        if m := re.search(r'monitor = "(\w+)"', command):
+            self.focused_monitor = m[1]
+        elif 'window = "address:0xspecial"' in command:
+            if self.special_on != self.focused_monitor:
+                self.special_on = self.focused_monitor  # 引っ越してしまう
+            self.active = "0xspecial"
+        return "ok"
+
+
+def test_focus_special_on_other_monitor_keeps_it_in_place():
+    h = SpecialHyprland()
+    h.focus_window("0xspecial")
+    assert h.active == "0xspecial"
+    assert h.special_on == "A"
+    assert h.focused_monitor == "A"
+    assert h.sent[1:] == [
+        'dispatch hl.dsp.focus({ monitor = "A" })',
+        'dispatch hl.dsp.focus({ window = "address:0xspecial" })',
+    ]
+
+
+def test_focus_special_on_focused_monitor_skips_monitor_focus():
+    h = SpecialHyprland()
+    h.focused_monitor = "A"
+    h.focus_window("0xspecial")
+    assert h.special_on == "A"
+    assert not any("monitor =" in c for c in h.sent)

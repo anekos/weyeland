@@ -13,6 +13,8 @@ from weyeland import paths
 
 if TYPE_CHECKING:
     from weyeland.camera import Camera
+    from weyeland.config import Config
+    from weyeland.eyes import EyeModel
     from weyeland.hyprland import Hyprland
     from weyeland.model import GazeModel
     from weyeland.tracker import FaceTracker
@@ -77,6 +79,34 @@ def _load_model(path: Path, required: bool) -> "GazeModel | None":
     return None
 
 
+def _load_config(path: Path | None) -> "Config | None":
+    """設定ファイルを読む。path を省くと既定の場所のものを、あれば読む。"""
+    from weyeland.config import ConfigError, load
+
+    if path is not None and not path.exists():
+        _fail(f"{path} not found")
+    path = path or paths.config_path()
+    if not path.exists():
+        return None
+    try:
+        return load(path)
+    except ConfigError as e:
+        _fail(str(e))
+
+
+def _load_eye_model() -> "EyeModel | None":
+    from weyeland.eyes import EyeModel
+
+    path = paths.eye_model_path()
+    if not path.exists():
+        return None
+    try:
+        return EyeModel.load(path)
+    except (ValueError, KeyError) as e:
+        click.echo(f"warning: {path}: {e}", err=True)
+        return None
+
+
 def _hyprland(required: bool) -> "Hyprland | None":
     from weyeland.hyprland import Hyprland, HyprlandError
 
@@ -134,6 +164,10 @@ def cli(ctx: click.Context, model: Path | None) -> None:
          weyeland run --record gaze.jsonl   視線を記録する
       5. weyeland heatmap gaze.jsonl         記録をヒートマップにする
 
+    ジェスチャ (まばたき、ウインク) を使うなら:
+      weyeland calibrate-eyes       目の開け閉めの判定を学習する
+      ~/.config/weyeland/config.toml にジェスチャごとの動作を書く
+
     各コマンドの詳細は weyeland COMMAND --help で見られる。
     """
     ctx.obj = model
@@ -158,11 +192,13 @@ def preview(ctx: click.Context, camera: CameraArgs) -> None:
 
     model = _load_model(_model_path(ctx), required=False)
     hypr = _hyprland(required=False)
+    config = _load_config(None)
 
     def body(cam: "Camera", tracker: "FaceTracker") -> int:
         monitors = hypr.monitors() if hypr else []
         estimator = GazeEstimator(model, monitors) if model else None
-        return preview_.run(cam, tracker, estimator)
+        gestures = config.gestures if config else None
+        return preview_.run(cam, tracker, estimator, gestures, _load_eye_model())
 
     _with_camera(camera, body)
 
@@ -236,6 +272,45 @@ def calibrate(
             reset,
             monitor_names=list(monitors),
             all_monitors=all_monitors,
+        ),
+    )
+
+
+@cli.command("calibrate-eyes", short_help="ウインクやまばたきの判定を学習する")
+@camera_options
+@click.option(
+    "--monitor",
+    metavar="NAME",
+    help="画面を出すモニタ。既定はフォーカスしているモニタ",
+)
+@click.option(
+    "--rounds",
+    type=int,
+    default=4,
+    show_default=True,
+    help="開ける、左、右、両目、を何周するか",
+)
+def calibrate_eyes(camera: CameraArgs, monitor: str | None, rounds: int) -> None:
+    """画面の指示に従って目を開け閉めし、目が閉じているかの判定を学習する。
+
+    カメラが横にあって顔が斜めに写ると、決め打ちの判定ではウインクがうまく取れない。
+    その写り方のまま学習するので、ふだん座る位置と姿勢でやる。1 分ほどかかる。
+    うまくできない動作 (片方のウインクなど) は、精度が低ければ自動で使わないことにする。
+    結果は run と preview が自動で使う。消せば、決め打ちの判定に戻る。
+
+    \b
+    例:
+      weyeland calibrate-eyes
+      weyeland calibrate-eyes --monitor DP-3 --rounds 6
+    """
+    from weyeland import calibrate_eyes as calibrate_eyes_
+
+    hypr = _hyprland(required=False)
+    params = calibrate_eyes_.Params(rounds=rounds)
+    _with_camera(
+        camera,
+        lambda cam, tracker: calibrate_eyes_.run(
+            cam, tracker, hypr, paths.eye_model_path(), monitor, params
         ),
     )
 
@@ -316,6 +391,13 @@ def check(ctx: click.Context, camera: CameraArgs, monitor: str | None) -> None:
     type=click.Path(path_type=Path, dir_okay=False),
     help="視線座標を JSON Lines で追記する",
 )
+@click.option(
+    "--config",
+    "config_path",
+    type=click.Path(path_type=Path, dir_okay=False),
+    default=None,
+    help=f"ジェスチャの設定ファイル (既定: {paths.config_path()}。なければ使わない)",
+)
 @click.pass_context
 def run(
     ctx: click.Context,
@@ -328,10 +410,11 @@ def run(
     fixation_radius: float,
     print_: bool,
     record: Path | None,
+    config_path: Path | None,
 ) -> None:
     """視線を推定し続け、カーソル移動、フォーカス切替、記録をする。
 
-    何も指定しなければ推定するだけで何もしない。--cursor、--focus、--print、--record のどれかを付けて使う。SIGUSR1 で一時停止と再開を切り替えられる。
+    --cursor、--focus、--print、--record のどれかを付けて使う。設定ファイルがあれば、まばたきやウインクのジェスチャで、フォーカス中のウィンドウに応じたコマンドを実行する (README の「ジェスチャ」を参照)。SIGUSR1 で一時停止と再開を切り替えられる。
 
     \b
     例:
@@ -344,9 +427,12 @@ def run(
     from weyeland import run as run_
     from weyeland.gaze import FilterParams
 
+    config = _load_config(config_path)
+
     model = _load_model(_model_path(ctx), required=True)
     assert model is not None
-    hypr = _hyprland(required=bool(cursor or focus))
+    needs_hypr = any(b.action for b in config.binds) if config else False
+    hypr = _hyprland(required=bool(cursor or focus or needs_hypr))
     opts = run_.Options(
         cursor=cursor,
         focus=focus,
@@ -355,6 +441,8 @@ def run(
         print_=print_,
         record=record,
         filter=FilterParams(min_cutoff=min_cutoff, beta=beta),
+        config=config,
+        eye_model=_load_eye_model(),
     )
     _with_camera(camera, lambda cam, tracker: run_.run(cam, tracker, model, hypr, opts))
 

@@ -158,3 +158,64 @@ def test_focus_step_focuses_visible_special() -> None:
     for i in range(30):
         focus_step(hypr, windows, dwell, i / FPS, 1500, 500)  # type: ignore[arg-type]
     assert hypr.focused == ["0xs"]
+
+
+def _app(addr: str, x: int, fh: int, cls: str) -> Client:
+    c = _win(addr, x, fh)
+    return Client(**{**c.__dict__, "class_": cls})
+
+
+def test_gesture_runs_bind_for_focused_window(tmp_path) -> None:
+    import time as time_
+
+    from weyeland.config import parse
+    from weyeland.gaze import GazePoint
+    from weyeland.gesture import Gesture, GestureKind
+    from weyeland.run import GestureHandler
+
+    out = tmp_path / "env.txt"
+    config = parse(
+        {
+            "bind": [
+                {
+                    "gesture": "long_blink",
+                    "class": "^firefox$",
+                    "exec": f'echo "$WEYELAND_GESTURE $WEYELAND_X $WEYELAND_Y'
+                    f' $WEYELAND_ACTIVE_CLASS $WEYELAND_GAZE_ADDRESS" > {out}',
+                },
+                {"gesture": "long_blink", "action": "focus"},
+            ]
+        }
+    )
+    # 0xa (firefox) にフォーカスがあり、0xb を見ている
+    hypr = _FakeHypr([_app("0xa", 0, 0, "firefox"), _app("0xb", 1000, 1, "kitty")])
+    windows = WindowCache(hypr, interval=10.0)  # type: ignore[arg-type]
+    handler = GestureHandler(config, hypr, windows)  # type: ignore[arg-type]
+    gaze = GazePoint(t=0.9, x=1500, y=500, raw_x=1500, raw_y=500)
+    bind = handler.handle(Gesture(GestureKind.LONG_BLINK, 1.0, 1.5), gaze)
+    assert bind is config.binds[0]
+    for _ in range(100):
+        if out.exists() and out.read_text():
+            break
+        time_.sleep(0.02)
+    assert out.read_text().split() == ["long_blink", "1500", "500", "firefox", "0xb"]
+    assert hypr.focused == []
+
+    # kitty にフォーカスがあれば 2 番目の bind (見ているウィンドウにフォーカス)
+    hypr.clients_json = [_app("0xa", 0, 1, "firefox"), _app("0xb", 1000, 0, "kitty")]
+    gaze = GazePoint(t=0.9, x=500, y=500, raw_x=500, raw_y=500)
+    bind = handler.handle(Gesture(GestureKind.LONG_BLINK, 1.0, 1.5), gaze)
+    assert bind is config.binds[1]
+    assert hypr.focused == ["0xa"]
+
+
+def test_gaze_history_before() -> None:
+    from weyeland.gaze import GazePoint
+    from weyeland.run import GazeHistory
+
+    h = GazeHistory()
+    for i in range(10):
+        h.add(GazePoint(t=i * 0.1, x=i, y=i, raw_x=i, raw_y=i))
+    p = h.before(0.45)
+    assert p is not None and p.x == 4
+    assert h.before(0.0) is None

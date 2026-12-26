@@ -83,6 +83,9 @@ class Client:
     fullscreen: int = 0
     """0: なし、1: 最大化、2: 全画面 (古い Hyprland では bool)"""
     workspace_id: int | None = None
+    class_: str = ""
+    """アプリの class (Wayland の app_id)"""
+    initial_class: str = ""
 
     @classmethod
     def from_json(cls, d: dict[str, Any]) -> "Client":
@@ -100,6 +103,8 @@ class Client:
             focus_history_id=int(d.get("focusHistoryID", 1 << 30)),
             fullscreen=int(d.get("fullscreen", 0)),
             workspace_id=_int_or_none(d.get("workspace", {}).get("id")),
+            class_=str(d.get("class", "")),
+            initial_class=str(d.get("initialClass", "")),
         )
 
 

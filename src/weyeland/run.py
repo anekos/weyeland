@@ -8,7 +8,9 @@ SIGUSR1 でカーソル操作とフォーカス切替を一時停止・再開す
 
 import json
 import math
+import os
 import signal
+import subprocess
 import sys
 import time
 from collections import Counter, deque
@@ -17,8 +19,11 @@ from pathlib import Path
 from typing import IO, Any
 
 from weyeland.camera import Camera
+from weyeland.config import Action, Bind, Config
+from weyeland.eyes import EyeModel, make_eyes
 from weyeland.filters import Fixation, FixationDetector
 from weyeland.gaze import FilterParams, GazeEstimator, GazePoint
+from weyeland.gesture import Gesture, GestureDetector
 from weyeland.hyprland import (
     Client,
     Hyprland,
@@ -49,6 +54,10 @@ class Options:
     filter: FilterParams | None = None
     face_lost_reset: float = 0.5
     """顔をこの秒数見失ったら、フィルタをリセットする"""
+    config: Config | None = None
+    """ジェスチャの設定。None ならジェスチャは検出して出力するだけ"""
+    eye_model: EyeModel | None = None
+    """calibrate-eyes で学習した、目が閉じているかの分類器"""
 
 
 class Paused:
@@ -144,6 +153,106 @@ def focus_step(
     return here
 
 
+class GazeHistory:
+    """直近の視線の点。ジェスチャの位置には、目を閉じ始める前の点を使う。"""
+
+    def __init__(self, keep: float = 5.0) -> None:
+        self.keep = keep
+        self._points: deque[GazePoint] = deque()
+
+    def add(self, g: GazePoint) -> None:
+        self._points.append(g)
+        while g.t - self._points[0].t > self.keep:
+            self._points.popleft()
+
+    def before(self, t: float) -> GazePoint | None:
+        return next((g for g in reversed(self._points) if g.t < t), None)
+
+    def clear(self) -> None:
+        self._points.clear()
+
+
+def _env(prefix: str, c: Client | None) -> dict[str, str]:
+    if c is None:
+        return {}
+    return {
+        f"{prefix}_ADDRESS": c.address,
+        f"{prefix}_CLASS": c.class_,
+        f"{prefix}_TITLE": c.title,
+    }
+
+
+class GestureHandler:
+    """ジェスチャに合う bind を探して実行する。"""
+
+    def __init__(
+        self, config: Config, hypr: Hyprland | None, windows: WindowCache | None
+    ) -> None:
+        self.config = config
+        self.hypr = hypr
+        self.windows = windows
+        self._children: list[subprocess.Popen[bytes]] = []
+
+    def handle(self, gesture: Gesture, gaze: GazePoint | None) -> Bind | None:
+        active = gazed = None
+        if self.windows is not None:
+            self.windows.refresh(gesture.end, force=True)
+            active = self.windows.active()
+            if gaze is not None:
+                gazed = client_at(
+                    self.windows.clients, gaze.x, gaze.y, self.windows.monitors
+                )
+        bind = self.config.find(gesture.kind, active)
+        if bind is None:
+            return None
+        if (
+            bind.action == Action.FOCUS
+            and gazed is not None
+            and self.hypr
+            and (active is None or gazed.address != active.address)
+        ):
+            self.hypr.focus_window(gazed.address)
+        if bind.action == Action.CURSOR and gaze is not None and self.hypr:
+            self.hypr.move_cursor(gaze.x, gaze.y)
+        if bind.exec:
+            self._exec(bind.exec, gesture, gaze, active, gazed)
+        return bind
+
+    def _exec(
+        self,
+        command: str,
+        gesture: Gesture,
+        gaze: GazePoint | None,
+        active: Client | None,
+        gazed: Client | None,
+    ) -> None:
+        env = dict(os.environ)
+        env["WEYELAND_GESTURE"] = gesture.kind.value
+        if gaze is not None:
+            env["WEYELAND_X"] = str(round(gaze.x))
+            env["WEYELAND_Y"] = str(round(gaze.y))
+        env |= _env("WEYELAND_ACTIVE", active)
+        env |= _env("WEYELAND_GAZE", gazed)
+        # 終わった子プロセスを回収する
+        self._children = [c for c in self._children if c.poll() is None]
+        self._children.append(
+            subprocess.Popen(["sh", "-c", command], env=env, start_new_session=True)
+        )
+
+
+def _gesture_json(gesture: Gesture, gaze: GazePoint | None) -> dict[str, Any]:
+    d: dict[str, Any] = {
+        "type": "gesture",
+        "gesture": gesture.kind.value,
+        "start": round(gesture.start, 4),
+        "end": round(gesture.end, 4),
+        "time": round(time.time(), 4),
+    }
+    if gaze is not None:
+        d |= {"x": round(gaze.x, 1), "y": round(gaze.y, 1)}
+    return d
+
+
 def _gaze_json(g: GazePoint, f: Fixation | None) -> dict[str, Any]:
     d: dict[str, Any] = {
         "type": "gaze",
@@ -207,6 +316,15 @@ def run(
     paused = Paused()
     last_cursor: tuple[float, float] | None = None
     dwell = WindowDwell(opts.focus_dwell, opts.focus_ratio)
+    gesture_params = opts.config.gestures if opts.config else None
+    gestures = GestureDetector(gesture_params)
+    eyes = make_eyes(gesture_params, opts.eye_model)
+    history = GazeHistory()
+    handler = (
+        GestureHandler(opts.config, hypr, windows)
+        if opts.config and opts.config.binds
+        else None
+    )
     last_face = time.monotonic()
 
     try:
@@ -218,11 +336,35 @@ def run(
                     estimator.reset()
                     fixations.reset()
                     dwell.reset()
+                    gestures.reset()
+                    eyes.reset()
+                    history.clear()
                 continue
             last_face = t
+
+            closed = eyes.update(obs)
+            gesture = gestures.update(t, *closed)
+            if gesture is not None:
+                at = history.before(gesture.start)
+                out.write(_gesture_json(gesture, at))
+                if handler is not None and not paused.value:
+                    try:
+                        bind = handler.handle(gesture, at)
+                    except HyprlandError as e:
+                        print(f"warning: {e}", file=sys.stderr)
+                    else:
+                        what = bind.describe() if bind else "no bind"
+                        print(
+                            f"gesture: {gesture.kind.value} -> {what}", file=sys.stderr
+                        )
+            if any(closed):
+                # 片目でも閉じている間は、視線の推定が狂うので使わない
+                continue
+
             g = estimator.update(obs)
             if g is None:  # まばたき: 注視は途切れさせない
                 continue
+            history.add(g)
             f = fixations.update(g.t, g.x, g.y)
             out.write(_gaze_json(g, f))
             if paused.value or hypr is None:

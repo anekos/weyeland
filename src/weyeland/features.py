@@ -89,5 +89,12 @@ def extract(points: Array, matrix: Array) -> Array:
     )
 
 
+def eye_openness(points: Array) -> tuple[float, float]:
+    """本人の (左目, 右目) のまぶたの開き。カメラの映像は左右反転していない前提。"""
+    left = eye_feature(points, EYE_IMAGE_RIGHT).openness
+    right = eye_feature(points, EYE_IMAGE_LEFT).openness
+    return left, right
+
+
 def openness(features: Array) -> float:
     return float(features[FEATURE_NAMES.index("openness")])

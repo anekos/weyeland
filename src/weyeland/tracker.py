@@ -1,6 +1,6 @@
 """MediaPipe Face Landmarker でランドマークを取り、特徴量にする。"""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Self
 
@@ -24,6 +24,8 @@ class Observation:
     matrix: Array
     """顔の変換行列 (4x4)。平行移動の単位は cm"""
     features: Array
+    blendshapes: dict[str, float] = field(default_factory=dict)
+    """MediaPipe の blendshape (eyeBlinkLeft など) の 0〜1 のスコア"""
 
 
 class FaceTracker:
@@ -33,6 +35,7 @@ class FaceTracker:
             running_mode=vision.RunningMode.VIDEO,
             num_faces=1,
             output_facial_transformation_matrixes=True,
+            output_face_blendshapes=True,
         )
         self._landmarker = vision.FaceLandmarker.create_from_options(options)
         self._last_ms = -1
@@ -54,7 +57,14 @@ class FaceTracker:
             feats = features.extract(points, matrix)
         except ValueError:
             return None
-        return Observation(t=t, points=points, matrix=matrix, features=feats)
+        shapes = (
+            {c.category_name: float(c.score) for c in result.face_blendshapes[0]}
+            if result.face_blendshapes
+            else {}
+        )
+        return Observation(
+            t=t, points=points, matrix=matrix, features=feats, blendshapes=shapes
+        )
 
     def close(self) -> None:
         self._landmarker.close()

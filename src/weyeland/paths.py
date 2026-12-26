@@ -24,8 +24,20 @@ def cache_dir() -> Path:
     return _xdg("XDG_CACHE_HOME", ".cache")
 
 
+def config_dir() -> Path:
+    return _xdg("XDG_CONFIG_HOME", ".config")
+
+
+def config_path() -> Path:
+    return config_dir() / "config.toml"
+
+
 def gaze_model_path() -> Path:
     return data_dir() / "model.json"
+
+
+def eye_model_path() -> Path:
+    return data_dir() / "eyes.json"
 
 
 def samples_path() -> Path:

@@ -117,6 +117,87 @@ $ weyeland heatmap gaze.jsonl -o heatmap.png --background screenshot.png
 $ weyeland heatmap gaze.jsonl --fixations-only
 ```
 
+## ジェスチャ (まばたき、ウインク)
+
+`weyeland run` は、まばたきとウインクを検出する。
+`~/.config/weyeland/config.toml` (または `--config`) に書いておくと、ジェスチャをしたときに、
+**フォーカス中のウィンドウ** に応じた動作をする。
+
+| ジェスチャ | やり方 |
+|---|---|
+| `long_blink` | 両目を 0.4 秒以上閉じる (普段のまばたきは 0.1〜0.15 秒) |
+| `double_blink` | 短いまばたきを 0.5 秒以内に 2 回 |
+| `wink_left` / `wink_right` | 左目 / 右目 (本人から見て) だけを 0.25 秒以上閉じる |
+
+2 秒より長く閉じたのはジェスチャとみなさない。
+`weyeland preview` で、目ごとに閉じたと判定されているか (`eyes L open R CLOSED`) と、
+検出したジェスチャが見られるので、まずそこで試すとよい。
+
+### 目の開け閉めの学習 (calibrate-eyes)
+
+何もしなければ、まぶたの開きを、目ごとに普段の開きと比べて判定する。
+カメラが横にあって顔が斜めに写ると、遠い側の目は閉じてもあまり変化せず、
+片目を閉じると反対の目まで細く写ったりして、ウインクを取りこぼす。
+そういうときは、ふだんの位置と姿勢で次を実行する (1 分ほど)。
+
+```console
+$ weyeland calibrate-eyes
+```
+
+画面の指示に従って、両目を開ける、左目を閉じる、右目を閉じる、両目を閉じる、を 4 周する。
+各段は、指示を読んで Space を押すと 2 秒後に記録が始まる。
+始まりは低い音 1 つ (ポッ)、終わりは高い音 2 つ (ピピッ) で知らせる
+(両目を閉じる段は、ピピッと鳴ったら目を開ける)。
+その間のまぶたのランドマーク、MediaPipe の blendshape (`eyeBlinkLeft` など)、顔の向きから、
+どちらの目が閉じているかの分類器を学習し、`~/.local/share/weyeland/eyes.json` に保存する。
+`run` と `preview` は、これがあれば自動で使う (preview では `(model)` と出る)。
+消せば、もとの判定に戻る。
+
+区間ごとの交差検証で正解率が 8 割に届かない動作 (うまくできない側のウインクなど) は、
+使わないことにする。そのジェスチャは出なくなるが、ふつうの目の開きを誤って
+ウインクと判定することもなくなる。
+
+```toml
+# 秒数は省略できる。既定値はこのとおり
+[gestures]
+long_blink = 0.4
+double_blink = 0.5
+wink = 0.25
+
+# 上から順に見て、最初に合った bind だけを実行する
+# class と title は、フォーカス中のウィンドウに search で合う正規表現 (省略すると何にでも合う)
+
+[[bind]]
+gesture = "long_blink"
+class = "^firefox$"
+title = "YouTube"
+exec = "ydotool key 57:1 57:0"          # Space で再生 / 一時停止
+
+[[bind]]
+gesture = "wink_right"
+class = "^firefox$"
+exec = "ydotool key 29:1 15:1 15:0 29:0" # Ctrl+Tab
+
+[[bind]]
+gesture = "long_blink"
+action = "focus"                          # それ以外では、見ているウィンドウにフォーカス
+```
+
+- `action`: `focus` (見ているウィンドウにフォーカスを移す) か `cursor` (見ている位置にカーソルを動かす)
+- `exec`: `sh -c` で実行するコマンド。終わるのは待たない。次の環境変数が渡る
+
+| 環境変数 | 中身 |
+|---|---|
+| `WEYELAND_GESTURE` | ジェスチャの名前 |
+| `WEYELAND_X`, `WEYELAND_Y` | 目を閉じ始める直前の視線の位置 (論理ピクセル) |
+| `WEYELAND_ACTIVE_ADDRESS`, `_CLASS`, `_TITLE` | フォーカス中のウィンドウ |
+| `WEYELAND_GAZE_ADDRESS`, `_CLASS`, `_TITLE` | 見ていたウィンドウ |
+
+`action` と `exec` は両方書いてもよい (`action` が先)。
+class は `hyprctl clients` の `class` で確かめられる。
+クリックやキー入力を送るには `ydotool` などを別に入れる (Hyprland の IPC からは送れない)。
+`--print` や `--record` の出力には `{"type": "gesture", ...}` の行が入る。
+
 ## 画面の文字
 
 キャリブレーションなどの画面は日本語で出す。日本語のフォントは fontconfig (`fc-match`) で探す。

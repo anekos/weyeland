@@ -15,9 +15,12 @@ from dataclasses import dataclass, field
 import cv2
 import numpy as np
 
+from weyeland import fonts
 from weyeland.camera import Camera, Frame
+from weyeland.eyes import EyeModel, make_eyes
 from weyeland.features import EYE_IMAGE_LEFT, EYE_IMAGE_RIGHT, FEATURE_NAMES
 from weyeland.gaze import GazeEstimator
+from weyeland.gesture import GestureDetector, GestureParams
 from weyeland.tracker import FaceTracker, Observation
 
 ARROW_GAIN = 6.0
@@ -85,7 +88,13 @@ def _draw_eyes(frame: Frame, obs: Observation) -> None:
         )
 
 
-def run(camera: Camera, tracker: FaceTracker, estimator: GazeEstimator | None) -> int:
+def run(
+    camera: Camera,
+    tracker: FaceTracker,
+    estimator: GazeEstimator | None,
+    gesture_params: GestureParams | None = None,
+    eye_model: EyeModel | None = None,
+) -> int:
     if os.environ.get("WAYLAND_DISPLAY"):
         os.environ.setdefault("SDL_VIDEODRIVER", "wayland,x11")
     import pygame
@@ -94,11 +103,15 @@ def run(camera: Camera, tracker: FaceTracker, estimator: GazeEstimator | None) -
     pygame.display.set_caption("weyeland-preview")
     w, h = camera.size
     screen = pygame.display.set_mode((w, h), pygame.RESIZABLE)
-    font = pygame.font.Font(None, 24)
+    font = fonts.load(pygame, 17)
+    line_h = font.get_linesize()
     mirror = True
     eyes = Indicator(min_range=0.03)
     head = Indicator(min_range=0.15)
     trail: deque[tuple[float, float]] = deque(maxlen=15)
+    gestures = GestureDetector(gesture_params)
+    closed_eyes = make_eyes(gesture_params, eye_model)
+    last_gesture: tuple[float, str] | None = None
 
     def panel(
         x0: int,
@@ -138,7 +151,7 @@ def run(camera: Camera, tracker: FaceTracker, estimator: GazeEstimator | None) -
             lines = []
             head_point: tuple[float, float] | None = None
             if obs is None:
-                lines.append("face not detected")
+                lines.append("顔が見つかりません")
             else:
                 if recenter:
                     eyes.recenter(_eye_values(obs))
@@ -153,10 +166,19 @@ def run(camera: Camera, tracker: FaceTracker, estimator: GazeEstimator | None) -
                 head_point = (sx * hu, hv)
                 for name, val in zip(FEATURE_NAMES, obs.features):
                     lines.append(f"{name:>9} {val:+.4f}")
+                lc, rc = closed_eyes.update(obs)
+                gesture = gestures.update(t, lc, rc)
+                if gesture is not None:
+                    last_gesture = (t, gesture.kind.value)
+                state = {False: "開", True: "閉"}
+                how = "学習済み" if eye_model else "しきい値"
+                lines.append(f"目  左 {state[lc]}  右 {state[rc]}  ({how}で判定)")
+                if last_gesture is not None and t - last_gesture[0] < 2.0:
+                    lines.append(f"ジェスチャ {last_gesture[1]}")
                 if estimator is not None:
                     g = estimator.update(obs)
                     lines.append(
-                        "blink" if g is None else f"gaze {g.x:7.0f} {g.y:7.0f}"
+                        "まばたき" if g is None else f"視線 {g.x:7.0f} {g.y:7.0f}"
                     )
             if mirror:
                 frame = np.ascontiguousarray(cv2.flip(frame, 1))
@@ -169,16 +191,17 @@ def run(camera: Camera, tracker: FaceTracker, estimator: GazeEstimator | None) -
             screen.blit(pygame.transform.smoothscale(surf, (sw, sh)), (0, 0))
             for n, s in enumerate(lines):
                 img = font.render(s, True, (255, 255, 0), (0, 0, 0))
-                screen.blit(img, (8, 8 + n * 20))
-            help_text = f"c: center   m: mirror ({'on' if mirror else 'off'})   q: quit"
+                screen.blit(img, (8, 8 + n * line_h))
+            help_text = f"c: 中心を合わせる   m: 左右反転 ({'オン' if mirror else 'オフ'})   q: 終了"
             screen.blit(
-                font.render(help_text, True, (220, 220, 220), (0, 0, 0)), (8, sh - 26)
+                font.render(help_text, True, (220, 220, 220), (0, 0, 0)),
+                (8, sh - line_h - 6),
             )
-            panel(sw - PANEL - 8, sh - PANEL - 8, "eyes", list(trail))
+            panel(sw - PANEL - 8, sh - PANEL - 8, "目", list(trail))
             panel(
                 sw - 2 * PANEL - 16,
                 sh - PANEL - 8,
-                "head",
+                "顔の向き",
                 [head_point] if head_point else [],
             )
             pygame.display.flip()

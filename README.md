@@ -117,6 +117,12 @@ $ weyeland heatmap gaze.jsonl -o heatmap.png --background screenshot.png
 $ weyeland heatmap gaze.jsonl --fixations-only
 ```
 
+## 画面の文字
+
+キャリブレーションなどの画面は日本語で出す。日本語のフォントは fontconfig (`fc-match`) で探す。
+見つからなければ文字が豆腐になるので、`noto-fonts-cjk` などを入れるか、
+`WEYELAND_FONT=/path/to/font.ttf` でフォントファイルを指定する。
+
 ## Hyprland のバージョンによる違い
 
 Hyprland 0.55 以降で Lua の設定を使っていると、IPC の `dispatch` は Lua の `hl.dispatch(...)` として

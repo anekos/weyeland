@@ -12,7 +12,7 @@ from collections.abc import Callable
 from contextlib import redirect_stderr
 from pathlib import Path
 
-from weyeland import paths
+from weyeland import fonts, paths
 from weyeland.hyprland import Client, Hyprland, HyprlandError, Monitor
 
 WINDOW_TITLE = "weyeland-doctor"
@@ -26,7 +26,7 @@ def _open_window() -> Callable[[], None]:
     pygame.init()
     pygame.display.set_caption(WINDOW_TITLE)
     pygame.display.set_mode((640, 360), pygame.RESIZABLE)
-    font = pygame.font.Font(None, 40)
+    font = fonts.load(pygame, 28)
 
     def pump() -> None:
         pygame.event.get()
@@ -34,7 +34,7 @@ def _open_window() -> Callable[[], None]:
         if screen is None:
             return
         screen.fill((30, 30, 60))
-        img = font.render("weyeland doctor: testing...", True, (230, 230, 230))
+        img = font.render("weyeland doctor: 試しています...", True, (230, 230, 230))
         screen.blit(img, img.get_rect(center=screen.get_rect().center))
         pygame.display.flip()
 

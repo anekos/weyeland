@@ -14,7 +14,9 @@ import uuid
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
+from weyeland import fonts
 from weyeland import samples as samples_mod
 from weyeland.camera import Camera
 from weyeland.gaze import FilterParams, GazeEstimator
@@ -86,8 +88,7 @@ class Display:
         else:
             self.surface = pygame.display.set_mode((960, 540), pygame.RESIZABLE)
         pygame.mouse.set_visible(False)
-        self.font = pygame.font.Font(None, 36)
-        self.small = pygame.font.Font(None, 26)
+        self._fonts: dict[int, Any] = {}
         w, h = self.surface.get_size()
         self.rect = Rect(0, 0, w, h)
         self._message = ""
@@ -126,7 +127,7 @@ class Display:
         """このウィンドウを monitor に送って全画面にする。"""
         hypr = self.hypr
         assert hypr is not None
-        message = f"moving to {monitor.name}..."
+        message = f"{monitor.name} に移動しています..."
         self._message = message
         own: list[Client] = []
 
@@ -218,9 +219,41 @@ class Display:
         color: tuple[int, int, int] = FG,
         small: bool = False,
     ) -> None:
-        img = (self.small if small else self.font).render(s, True, color)
+        """1 つの文を、中心が (fx, fy) になるように書く。はみ出すなら折り返す。"""
+        self.block([(s, color, small)], fy, fx)
+
+    def block(
+        self,
+        items: list[tuple[str, tuple[int, int, int], bool]],
+        fy: float,
+        fx: float = 0.5,
+    ) -> None:
+        """(文, 色, 小さい字か) を上から順に積んで、全体の中心を fy に置く。
+
+        行の位置を割合で決め打ちすると、字を大きくしたときに重なるので、行の高さで積む。
+        """
+        w, _ = self.size()
+        rows: list[tuple[Any, int]] = []
+        for k, (s, color, small) in enumerate(items):
+            font = self._font(small)
+            gap = round(font.get_linesize() * 0.35) if k else 0
+            for n, line in enumerate(_wrap(font, s, 0.94 * w)):
+                rows.append((font.render(line, True, color), gap if n == 0 else 0))
+        total = sum(img.get_height() + gap for img, gap in rows)
         x, y = self.frac_to_px(fx, fy)
-        self.surface.blit(img, img.get_rect(center=(x, y)))
+        top = y - total / 2
+        for img, gap in rows:
+            top += gap
+            self.surface.blit(img, img.get_rect(midtop=(x, round(top))))
+            top += img.get_height()
+
+    def _font(self, small: bool) -> Any:
+        """ウィンドウの大きさに合わせた文字の大きさ。4K の全画面でも離れて読めるように。"""
+        w, h = self.size()
+        size = max(18, round(min(h / 13, w / 22) * (0.62 if small else 1.0)))
+        if size not in self._fonts:
+            self._fonts[size] = fonts.load(self.pg, size)
+        return self._fonts[size]
 
     def dot(
         self, x: int, y: int, radius: float, color: tuple[int, int, int] = TARGET
@@ -235,6 +268,44 @@ class Display:
         self.pg.quit()
 
 
+_BREAK_AFTER = " 、。,.)]）」"
+
+
+def _wrap(font: Any, s: str, width: float) -> list[str]:
+    """width に収まるように折り返す。日本語は文字の間で、なるべく区切り文字のあとで切る。
+
+    最後の行に 1 文字だけ落ちたりしないよう、行数が増えない範囲で幅を詰めて行の長さをそろえる。
+    """
+    lines = _wrap_greedy(font, s, width)
+    w = width
+    while len(lines) > 1 and w > width * 0.5:
+        w *= 0.95
+        shorter = _wrap_greedy(font, s, w)
+        if len(shorter) > len(lines):
+            break
+        lines = shorter
+    return lines
+
+
+def _wrap_greedy(font: Any, s: str, width: float) -> list[str]:
+    lines: list[str] = []
+    while s:
+        if font.size(s)[0] <= width:
+            lines.append(s)
+            break
+        n = 1
+        while n < len(s) and font.size(s[: n + 1])[0] <= width:
+            n += 1
+        # 少し戻ってでも、区切り文字のあとで切る
+        for k in range(n, max(n - 10, 0), -1):
+            if s[k - 1] in _BREAK_AFTER:
+                n = k
+                break
+        lines.append(s[:n].rstrip())
+        s = s[n:].lstrip()
+    return lines
+
+
 def _frames(camera: Camera, tracker: FaceTracker) -> Iterator[Observation | None]:
     while True:
         t, frame = camera.read()
@@ -243,7 +314,7 @@ def _frames(camera: Camera, tracker: FaceTracker) -> Iterator[Observation | None
 
 def _face_status(d: Display, obs: Observation | None) -> None:
     if obs is None:
-        d.text("face not detected", 0.5, 0.04, WARN, small=True)
+        d.text("顔が見つかりません", 0.5, 0.9, WARN, small=True)
 
 
 def _wait_start(d: Display, frames: Iterator[Observation | None], message: str) -> None:
@@ -254,9 +325,14 @@ def _wait_start(d: Display, frames: Iterator[Observation | None], message: str) 
         if pg.K_SPACE in keys or pg.K_RETURN in keys:
             return
         d.clear()
-        d.text(message, 0.5, 0.42)
-        d.text("Keep your head still and follow the red dot with your eyes.", 0.5, 0.5)
-        d.text("Space: start    Esc: abort", 0.5, 0.58, DIM, small=True)
+        d.block(
+            [
+                (message, FG, False),
+                ("頭を動かさずに、赤い点を目で追ってください", FG, False),
+                ("Space: 開始    Esc: 中止", DIM, True),
+            ],
+            0.5,
+        )
         _face_status(d, obs)
         d.flip()
 
@@ -332,8 +408,14 @@ def _show_result(
             trail = (trail + [d.global_to_px(g.x, g.y)])[-20:]
         for k, (x, y) in enumerate(trail):
             d.dot(x, y, 2 + 10 * (k + 1) / len(trail), GAZE)
-        d.text(summary, 0.5, 0.45)
-        d.text("Look around to check.  Space/Esc: finish", 0.5, 0.52, DIM, small=True)
+        d.block(
+            [
+                (summary, FG, False),
+                ("あちこち見て、青い点が視線についてくるか確かめてください", DIM, True),
+                ("Space / Esc: 終了", DIM, True),
+            ],
+            0.5,
+        )
         _face_status(d, obs)
         d.flip()
 
@@ -390,11 +472,11 @@ def run(
                 d.place_on(monitor)
             name = monitor.name if monitor else "screen"
             print(f"calibrating {name} on {d.rect}", file=sys.stderr)
-            message = f"Calibration: {name}"
+            message = f"キャリブレーション: {name}"
             if len(targets) > 1:
                 message += f" ({k}/{len(targets)})"
             if previous:
-                message += f"  [+{len(previous)} existing samples]"
+                message += f"  [これまでのサンプル {len(previous)} 個に追加]"
             _wait_start(d, frames, message)
             new += _collect(d, frames, params, f"{base}-{name}")
         if not new:
@@ -422,8 +504,8 @@ def run(
 
 def summary_text(report: FitReport) -> str:
     return (
-        f"error ~{report.cv_error:.0f}px (cv)  /  {report.n_targets} targets,"
-        f" {report.n_samples} samples"
+        f"誤差 約 {report.cv_error:.0f}px (交差検証)  /  ターゲット {report.n_targets} 個、"
+        f"サンプル {report.n_samples} 個"
     )
 
 
@@ -459,7 +541,7 @@ def check(
     try:
         if target is not None:
             d.place_on(target)
-        summary = summary_text(model.report) if model.report else "check"
+        summary = summary_text(model.report) if model.report else "確認"
         estimator = GazeEstimator(model, monitors, FilterParams())
         _show_result(d, frames, estimator, summary)
         return 0

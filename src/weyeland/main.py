@@ -41,9 +41,15 @@ def camera_options[F: Callable[..., Any]](f: F) -> F:
             show_default=True,
             help="カメラのデバイス、番号、または動画ファイル",
         ),
-        click.option("--width", type=int, default=1280, show_default=True),
-        click.option("--height", type=int, default=720, show_default=True),
-        click.option("--fps", type=int, default=30, show_default=True),
+        click.option(
+            "--width", type=int, default=1280, show_default=True, help="取り込む幅"
+        ),
+        click.option(
+            "--height", type=int, default=720, show_default=True, help="取り込む高さ"
+        ),
+        click.option(
+            "--fps", type=int, default=30, show_default=True, help="フレームレート"
+        ),
     ]
 
     # wraps は __dict__ も写すので、内側で付けた click のオプションも残る
@@ -99,6 +105,15 @@ def _with_camera(
     sys.exit(code)
 
 
+def _existing_record(path: Path) -> Path:
+    if not path.exists():
+        raise click.BadParameter(
+            f"{path} がありません。RECORD には weyeland run --record FILE で"
+            "書き出したファイルを渡してください"
+        )
+    return path
+
+
 @click.group(context_settings={"help_option_names": ["-h", "--help"]})
 @click.option(
     "--model",
@@ -108,15 +123,36 @@ def _with_camera(
 )
 @click.pass_context
 def cli(ctx: click.Context, model: Path | None) -> None:
-    """USB カメラから視線を推定し、Hyprland の画面座標に変換する。"""
+    """USB カメラで視線を推定し、Hyprland の画面座標に変換する。
+
+    \b
+    使い方の流れ:
+      1. weyeland preview           顔と目が認識されているか確かめる
+      2. weyeland calibrate --all   画面の点を目で追って視線モデルを作る
+      3. weyeland check             モデルの精度を確かめる
+      4. weyeland run --cursor      視線でカーソルを動かす
+         weyeland run --record gaze.jsonl   視線を記録する
+      5. weyeland heatmap gaze.jsonl         記録をヒートマップにする
+
+    各コマンドの詳細は weyeland COMMAND --help で見られる。
+    """
     ctx.obj = model
 
 
-@cli.command()
+@cli.command(short_help="顔と目の認識を映像で確かめる")
 @camera_options
 @click.pass_context
 def preview(ctx: click.Context, camera: CameraArgs) -> None:
-    """カメラ映像とランドマーク、特徴量を表示する。"""
+    """カメラ映像に、顔のランドマークと視線の向きを重ねて表示する。
+
+    キャリブレーションの前に、顔と目が認識されているかを確かめるのに使う。視線モデルがあれば、推定した画面座標も表示する。
+
+    \b
+    キー:
+      m    左右反転を切り替える
+      c    インジケータの中心を今の値に合わせる
+      q    終了 (Esc でも可)
+    """
     from weyeland import preview as preview_
     from weyeland.gaze import GazeEstimator
 
@@ -131,7 +167,7 @@ def preview(ctx: click.Context, camera: CameraArgs) -> None:
     _with_camera(camera, body)
 
 
-@cli.command()
+@cli.command(short_help="点を目で追って視線モデルを作る")
 @camera_options
 @click.option(
     "--grid", type=int, default=3, show_default=True, help="ターゲットを N×N 個並べる"
@@ -169,7 +205,17 @@ def calibrate(
     all_monitors: bool,
     refit: bool,
 ) -> None:
-    """キャリブレーションする。モニタごとに実行するとサンプルが追記される。"""
+    """画面に出る点を目で追い、視線モデルを作る。
+
+    モニタに全画面のウィンドウを出し、点を順に表示する。点を見続けている間の特徴量を集めて、視線モデルを学習して保存する。サンプルは追記されるので、モニタごとに分けて実行してもよい。
+
+    \b
+    例:
+      weyeland calibrate --all              すべてのモニタを順に
+      weyeland calibrate --monitor DP-3     指定したモニタだけ
+      weyeland calibrate --reset --all      これまでのサンプルを捨ててやり直す
+      weyeland calibrate --refit            保存済みのサンプルから学習し直すだけ
+    """
     from weyeland import calibrate as calibrate_
 
     model_path = _model_path(ctx)
@@ -194,7 +240,7 @@ def calibrate(
     )
 
 
-@cli.command()
+@cli.command(short_help="視線モデルの精度を画面で確かめる")
 @camera_options
 @click.option(
     "--monitor",
@@ -203,7 +249,15 @@ def calibrate(
 )
 @click.pass_context
 def check(ctx: click.Context, camera: CameraArgs, monitor: str | None) -> None:
-    """キャリブレーションせずに、保存済みのモデルで最後の確認画面だけを出す。"""
+    """保存済みの視線モデルで、推定した視線の位置を画面に表示する。
+
+    calibrate の最後に出る確認画面だけを、キャリブレーションせずに出す。Space か Esc で終わる。
+
+    \b
+    例:
+      weyeland check                  フォーカスしているモニタで
+      weyeland check --monitor DP-3   指定したモニタで
+    """
     from weyeland import calibrate as calibrate_
 
     model = _load_model(_model_path(ctx), required=True)
@@ -215,7 +269,7 @@ def check(ctx: click.Context, camera: CameraArgs, monitor: str | None) -> None:
     )
 
 
-@cli.command()
+@cli.command(short_help="視線でカーソル移動、フォーカス切替、記録をする")
 @camera_options
 @click.option(
     "--min-cutoff",
@@ -275,7 +329,18 @@ def run(
     print_: bool,
     record: Path | None,
 ) -> None:
-    """視線を推定し続ける。"""
+    """視線を推定し続け、カーソル移動、フォーカス切替、記録をする。
+
+    何も指定しなければ推定するだけで何もしない。--cursor、--focus、--print、--record のどれかを付けて使う。SIGUSR1 で一時停止と再開を切り替えられる。
+
+    \b
+    例:
+      weyeland run --cursor                  注視した所にカーソルを動かす
+      weyeland run --cursor continuous       視線にカーソルを追従させ続ける
+      weyeland run --focus                   注視したウィンドウにフォーカスする
+      weyeland run --record gaze.jsonl       視線を記録する (heatmap の入力)
+      weyeland run --print | jq .            視線座標を stdout に流す
+    """
     from weyeland import run as run_
     from weyeland.gaze import FilterParams
 
@@ -294,9 +359,12 @@ def run(
     _with_camera(camera, lambda cam, tracker: run_.run(cam, tracker, model, hypr, opts))
 
 
-@cli.command()
+@cli.command(short_help="Hyprland との連携を診断する")
 def doctor() -> None:
-    """Hyprland との連携 (ウィンドウ移動、フォーカス、全画面、カーソル) を試して報告する。"""
+    """Hyprland の操作 (ウィンドウ移動、フォーカス、全画面、カーソル) を試して報告する。
+
+    ウィンドウがモニタに移らないなど、Hyprland との連携がおかしいときに使う。試したコマンドと結果を表示し、~/.cache/weyeland/doctor.log にも書き出す。
+    """
     from weyeland import doctor as doctor_
     from weyeland.hyprland import Hyprland, HyprlandError
 
@@ -307,14 +375,20 @@ def doctor() -> None:
     sys.exit(code)
 
 
-@cli.command()
-@click.argument("record", type=click.Path(path_type=Path, exists=True, dir_okay=False))
+@cli.command(short_help="視線の記録からヒートマップを作る")
+@click.argument(
+    "record",
+    metavar="RECORD",
+    type=click.Path(path_type=Path, dir_okay=False),
+    callback=lambda ctx, param, value: _existing_record(value),
+)
 @click.option(
     "-o",
     "--output",
     type=click.Path(path_type=Path, dir_okay=False),
     default=Path("heatmap.png"),
     show_default=True,
+    help="出力する画像のパス",
 )
 @click.option(
     "--scale", type=float, default=0.5, show_default=True, help="出力画像の縮尺"
@@ -340,7 +414,16 @@ def heatmap(
     fixations_only: bool,
     background: Path | None,
 ) -> None:
-    """記録からヒートマップの画像を作る。"""
+    """視線の記録 RECORD からヒートマップの画像を作る。
+
+    RECORD は weyeland run --record FILE で書き出した JSON Lines ファイル。
+
+    \b
+    例:
+      weyeland run --record gaze.jsonl      まず視線を記録する (Ctrl-C で終わる)
+      weyeland heatmap gaze.jsonl           heatmap.png を作る
+      grim screen.png && weyeland heatmap gaze.jsonl --background screen.png
+    """
     from weyeland import heatmap as heatmap_
 
     sys.exit(heatmap_.run(record, output, scale, sigma, fixations_only, background))

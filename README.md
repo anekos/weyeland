@@ -133,7 +133,7 @@ $ weyeland heatmap gaze.jsonl --fixations-only
 | `wink_left` / `wink_right` | 左目 / 右目 (本人から見て) だけを 0.25 秒以上閉じる |
 
 2 秒より長く閉じたのはジェスチャとみなさない。
-`weyeland preview` で、目ごとに閉じたと判定されているか (`eyes L open R CLOSED`) と、
+`weyeland preview` で、目ごとに閉じたと判定されているか (`目  左 開  右 閉`) と、
 検出したジェスチャが見られるので、まずそこで試すとよい。
 
 ### 目の開け閉めの学習 (calibrate-eyes)
@@ -153,7 +153,7 @@ $ weyeland calibrate-eyes
 (両目を閉じる段は、ピピッと鳴ったら目を開ける)。
 その間のまぶたのランドマーク、MediaPipe の blendshape (`eyeBlinkLeft` など)、顔の向きから、
 どちらの目が閉じているかの分類器を学習し、`~/.local/share/weyeland/eyes.json` に保存する。
-`run` と `preview` は、これがあれば自動で使う (preview では `(model)` と出る)。
+`run` と `preview` は、これがあれば自動で使う (preview では `(学習済みで判定)` と出る)。
 消せば、もとの判定に戻る。
 
 区間ごとの交差検証で正解率が 8 割に届かない動作 (うまくできない側のウインクなど) は、

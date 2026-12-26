@@ -154,3 +154,49 @@ def test_select_monitors():
     ]
     with pytest.raises(ValueError, match="DP-9"):
         select_monitors(ms, ["DP-9"], False)
+
+
+def _with_special(name="special:term"):
+    ms = _monitors()
+    ms[0] = Monitor.from_json({**MONITORS_JSON[0], "specialWorkspace": {"name": name}})
+    return ms
+
+
+def test_special_hides_regular_windows_beneath():
+    # DP-2 (ワークスペース 9) の上に special を出している
+    ms = _with_special()
+    cs = [
+        _client("0xregular", "9", 3840, 1080, 2160, 3840, fh=0),
+        _client("0xspecial", "special:term", 4000, 1500, 1000, 1000, fh=3),
+        _client("0xother", "top", 0, 0, 100, 100),
+    ]
+    visible = visible_clients(cs, ms)
+    assert [c.address for c in visible] == ["0xspecial", "0xother"]
+    assert client_at(visible, 4500, 2000, ms).address == "0xspecial"
+
+
+def test_special_wins_over_floating_regular():
+    cs = [
+        _client("0xfloat", "9", 0, 0, 500, 500, floating=True, fh=0),
+        _client("0xspecial", "special:term", 0, 0, 500, 500, fh=3),
+    ]
+    assert client_at(cs, 100, 100).address == "0xspecial"
+
+
+def test_gap_on_special_monitor_picks_nearest_special():
+    ms = _with_special()
+    cs = [
+        _client("0xnear", "special:term", 4000, 1500, 1000, 1000),
+        _client("0xfar", "special:term", 4000, 4000, 1000, 1000),
+    ]
+    # どの special のウィンドウにも当たらないが、0xnear のすぐ右
+    assert client_at(cs, 5100, 2000, ms).address == "0xnear"
+    # monitors を渡さなければ、これまでどおり当たらない
+    assert client_at(cs, 5100, 2000) is None
+
+
+def test_gap_on_regular_monitor_is_nothing():
+    ms = _with_special()
+    cs = [_client("0xspecial", "special:term", 4000, 1500, 1000, 1000)]
+    # HDMI-A-1 (0,0) には special は出ていない
+    assert client_at(cs, 50, 50, ms) is None

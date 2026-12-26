@@ -125,19 +125,46 @@ def monitor_at(monitors: list[Monitor], x: float, y: float) -> Monitor | None:
 
 
 def visible_clients(clients: list[Client], monitors: list[Monitor]) -> list[Client]:
-    workspaces = {m.active_workspace for m in monitors}
+    """いま操作の対象になるウィンドウ。
+
+    special ワークスペースを出しているモニタでは、その下にある通常のワークスペースの
+    ウィンドウは見えていても対象にしない。フォーカスすると special が閉じてしまう。
+    """
+    workspaces = {m.active_workspace for m in monitors if not m.special_workspace}
     workspaces |= {m.special_workspace for m in monitors if m.special_workspace}
     return [
         c for c in clients if c.mapped and not c.hidden and c.workspace in workspaces
     ]
 
 
-def client_at(clients: list[Client], x: float, y: float) -> Client | None:
-    """点の下にあるウィンドウ。重なっていたら、フローティングを優先し、次に最近フォーカスしたもの。"""
+def client_at(
+    clients: list[Client],
+    x: float,
+    y: float,
+    monitors: list[Monitor] | None = None,
+) -> Client | None:
+    """点の下にあるウィンドウ。
+
+    重なっていたら、special ワークスペースのもの、フローティング、最近フォーカスしたもの
+    の順に優先する。monitors を渡すと、special を出しているモニタでどのウィンドウにも
+    当たらなかった点 (隙間や、視線の揺れではみ出した所) は、その special のいちばん近い
+    ウィンドウにする。
+    """
     hits = [c for c in clients if c.rect.contains(x, y)]
-    if not hits:
+    if hits:
+        return min(
+            hits,
+            key=lambda c: (
+                not c.workspace.startswith("special:"),
+                not c.floating,
+                c.focus_history_id,
+            ),
+        )
+    m = monitor_at(monitors or [], x, y)
+    if m is None or not m.special_workspace:
         return None
-    return min(hits, key=lambda c: (not c.floating, c.focus_history_id))
+    special = [c for c in clients if c.workspace == m.special_workspace]
+    return min(special, key=lambda c: c.rect.distance(x, y), default=None)
 
 
 def socket_path() -> Path:

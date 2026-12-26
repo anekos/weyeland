@@ -297,9 +297,9 @@ def check(ctx: click.Context, camera: CameraArgs, monitor: str | None) -> None:
 @click.option(
     "--focus-dwell",
     type=float,
-    default=0.6,
+    default=0.5,
     show_default=True,
-    help="フォーカスを移すまでの注視時間 [秒]",
+    help="同じウィンドウをこの秒数見ていたらフォーカスを移す [秒]",
 )
 @click.option(
     "--fixation-radius",

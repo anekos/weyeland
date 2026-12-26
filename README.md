@@ -76,7 +76,7 @@ $ weyeland check --monitor DP-3
 $ weyeland run --print                 # 座標を JSON Lines で stdout に出す
 $ weyeland run --cursor                # 注視した位置にカーソルを動かす
 $ weyeland run --cursor continuous     # 視線に常に追従させる
-$ weyeland run --focus                 # 0.6 秒注視したウィンドウにフォーカスを移す
+$ weyeland run --focus                 # 0.5 秒見ていたウィンドウにフォーカスを移す
 $ weyeland run --record gaze.jsonl     # 記録する (追記)
 ```
 
@@ -104,7 +104,7 @@ bind = SUPER, G, exec, pkill -USR1 -f 'weyeland run'
 | `--min-cutoff` | 0.4 | 平滑化の強さ。小さいほど滑らかになるが遅れる |
 | `--beta` | 0.003 | 速い視線移動への追従の強さ |
 | `--fixation-radius` | 80 | 注視とみなす広がり (論理ピクセル) |
-| `--focus-dwell` | 0.6 | フォーカスを移すまでの注視時間 (秒) |
+| `--focus-dwell` | 0.5 | 同じウィンドウをこの秒数見ていたらフォーカスを移す。直近のこの秒数のうち 8 割の点がそのウィンドウに入っていればよい |
 
 `--focus` で `focuswindow` を送ると、Hyprland の設定によってはカーソルがウィンドウの中央にワープする。
 いやなら `cursor:no_warps = true` にする。

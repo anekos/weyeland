@@ -11,6 +11,7 @@ import math
 import signal
 import sys
 import time
+from collections import Counter, deque
 from dataclasses import dataclass
 from pathlib import Path
 from typing import IO, Any
@@ -35,8 +36,10 @@ class Options:
     cursor: str | None = None
     """None、"fixation" (注視したときだけ動かす)、"continuous" (視線に常に追従する)"""
     focus: bool = False
-    focus_dwell: float = 0.6
-    """フォーカスを移すまでに必要な注視の秒数"""
+    focus_dwell: float = 0.5
+    """同じウィンドウをこの秒数見ていたらフォーカスを移す"""
+    focus_ratio: float = 0.8
+    """focus_dwell 秒のうち、この割合以上の点が同じウィンドウにあればよい"""
     cursor_min_move: float = 40.0
     """移動量がこの論理ピクセル数より小さければカーソルを動かさない"""
     fixation_radius: float = 80.0
@@ -77,6 +80,36 @@ class WindowCache:
 
     def active(self) -> Client | None:
         return next((c for c in self.clients if c.focus_history_id == 0), None)
+
+
+class WindowDwell:
+    """直近 dwell 秒の視線の点の ratio 以上が同じウィンドウにあれば、そのウィンドウを返す。
+
+    注視 (fixation) で判定すると、Web カメラの視線の揺れで 1 点はみ出しただけで計測が
+    やり直しになり、dwell よりずっと長くかかる。ウィンドウは大きいので、点がどのウィンドウに
+    入っているかで数えれば、揺れてもほぼ dwell 秒で決まる。
+    """
+
+    def __init__(self, dwell: float, ratio: float = 0.8) -> None:
+        self.dwell = dwell
+        self.ratio = ratio
+        self._history: deque[tuple[float, str | None]] = deque()
+
+    def update(self, t: float, address: str | None) -> str | None:
+        self._history.append((t, address))
+        # dwell 秒ぶんを覆う最小の履歴を残す
+        while len(self._history) > 1 and t - self._history[1][0] >= self.dwell:
+            self._history.popleft()
+        if t - self._history[0][0] < self.dwell:
+            return None
+        counts = Counter(a for _, a in self._history)
+        best, n = counts.most_common(1)[0]
+        if best is None or n < self.ratio * len(self._history):
+            return None
+        return best
+
+    def reset(self) -> None:
+        self._history.clear()
 
 
 def _gaze_json(g: GazePoint, f: Fixation | None) -> dict[str, Any]:
@@ -141,7 +174,7 @@ def run(
     out.write({"type": "monitors", "monitors": [m.to_json() for m in monitors]})
     paused = Paused()
     last_cursor: tuple[float, float] | None = None
-    last_focus_start: float | None = None
+    dwell = WindowDwell(opts.focus_dwell, opts.focus_ratio)
     last_face = time.monotonic()
 
     try:
@@ -152,6 +185,7 @@ def run(
                 if t - last_face > opts.face_lost_reset:
                     estimator.reset()
                     fixations.reset()
+                    dwell.reset()
                 continue
             last_face = t
             g = estimator.update(obs)
@@ -174,20 +208,18 @@ def run(
                         hypr.move_cursor(x, y)
                         last_cursor = (x, y)
 
-                if (
-                    opts.focus
-                    and windows is not None
-                    and f is not None
-                    and f.duration >= opts.focus_dwell
-                    and f.start != last_focus_start
-                ):
-                    # 1 回の注視につき切り替えは 1 回まで
-                    last_focus_start = f.start
+                if opts.focus and windows is not None:
                     windows.refresh(t)
-                    target = client_at(windows.clients, f.x, f.y)
+                    here = client_at(windows.clients, g.x, g.y)
+                    address = dwell.update(t, here.address if here else None)
                     active = windows.active()
-                    if target and (active is None or target.address != active.address):
-                        hypr.focus_window(target.address)
+                    if address and (active is None or address != active.address):
+                        # 失敗しても毎フレーム送り直さないよう、履歴を捨てて数え直す
+                        dwell.reset()
+                        target = next(
+                            c for c in windows.clients if c.address == address
+                        )
+                        hypr.focus_window(address)
                         windows.refresh(t, force=True)
                         print(f"focus: {target.title}", file=sys.stderr)
             except HyprlandError as e:

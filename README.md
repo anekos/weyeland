@@ -210,6 +210,15 @@ class は `hyprctl clients` の `class` で確かめられる。
 クリックやキー入力を送るには `ydotool` などを別に入れる (Hyprland の IPC からは送れない)。
 `--print` や `--record` の出力には `{"type": "gesture", ...}` の行が入る。
 
+設定ファイルを使い分けるときは、`--config` に名前かパスを渡す。
+`/` を含まなければ名前とみなして `~/.config/weyeland/NAME.toml` を読み、含めばそのパスを読む
+(今いるディレクトリのファイルは `./my.toml` と書く)。
+
+```console
+$ weyeland run --config youtube       # ~/.config/weyeland/youtube.toml
+$ weyeland run --config ./my.toml
+```
+
 ## 画面の文字
 
 キャリブレーションなどの画面は日本語で出す。日本語のフォントは fontconfig (`fc-match`) で探す。

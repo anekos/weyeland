@@ -404,10 +404,13 @@ def check(ctx: click.Context, camera: CameraArgs, monitor: str | None) -> None:
 )
 @click.option(
     "--config",
-    "config_path",
-    type=click.Path(path_type=Path, dir_okay=False),
+    "config_name",
+    metavar="NAME|PATH",
     default=None,
-    help=f"ジェスチャの設定ファイル (既定: {paths.config_path()}。なければ使わない)",
+    help=(
+        f"ジェスチャの設定ファイル。名前なら {paths.config_dir()}/NAME.toml、"
+        f"/ を含めばそのパス (既定: {paths.config_path()}。なければ使わない)"
+    ),
 )
 @click.pass_context
 def run(
@@ -421,7 +424,7 @@ def run(
     fixation_radius: float,
     print_: bool,
     record: Path | None,
-    config_path: Path | None,
+    config_name: str | None,
 ) -> None:
     """視線を推定し続け、カーソル移動、フォーカス切替、記録をする。
 
@@ -434,11 +437,14 @@ def run(
       weyeland run --focus                   注視したウィンドウにフォーカスする
       weyeland run --record gaze.jsonl       視線を記録する (heatmap の入力)
       weyeland run --print | jq .            視線座標を stdout に流す
+      weyeland run --config youtube          ~/.config/weyeland/youtube.toml を使う
     """
     from weyeland import run as run_
     from weyeland.gaze import FilterParams
 
-    config = _load_config(config_path)
+    config = _load_config(
+        paths.named_config_path(config_name) if config_name is not None else None
+    )
 
     model = _load_model(_model_path(ctx), required=True)
     assert model is not None

@@ -36,3 +36,14 @@ def test_camera_options_are_shared() -> None:
         camera = ctx.params
         assert camera["device"] == "1"
         assert camera["fps"] == 60
+
+
+def test_config_name_or_path(monkeypatch, tmp_path: Path) -> None:
+    from weyeland import paths
+
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    base = tmp_path / "weyeland"
+    assert paths.named_config_path("youtube") == base / "youtube.toml"
+    assert paths.named_config_path("youtube.toml") == base / "youtube.toml"
+    assert paths.named_config_path("./my.toml") == Path("./my.toml")
+    assert paths.named_config_path("/etc/w.toml") == Path("/etc/w.toml")

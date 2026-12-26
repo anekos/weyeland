@@ -32,6 +32,18 @@ def config_path() -> Path:
     return config_dir() / "config.toml"
 
 
+def named_config_path(value: str) -> Path:
+    """--config の値を、設定ファイルのパスにする。
+
+    / を含めばそのままパスとして扱う。含まなければ名前とみなし、
+    config_dir() の NAME.toml にする (NAME.toml と書いてもよい)。
+    """
+    if "/" in value:
+        return Path(value).expanduser()
+    name = value if value.endswith(".toml") else f"{value}.toml"
+    return config_dir() / name
+
+
 def gaze_model_path() -> Path:
     return data_dir() / "model.json"
 

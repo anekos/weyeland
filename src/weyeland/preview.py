@@ -9,8 +9,10 @@
 """
 
 import os
+import sys
 from collections import deque
 from dataclasses import dataclass, field
+from typing import Any
 
 import cv2
 import numpy as np
@@ -88,6 +90,28 @@ def _draw_eyes(frame: Frame, obs: Observation) -> None:
         )
 
 
+def _draw_eye_state(
+    pygame: Any, screen: Any, font: Any, closed: tuple[bool, bool]
+) -> None:
+    """目の開け閉めを、離れて見ても読めるように大きく、上の真ん中に出す。"""
+    parts = [("左", closed[0]), ("右", closed[1])]
+    imgs = [
+        font.render(
+            f" {side} {'閉' if c else '開'} ",
+            True,
+            (255, 255, 255),
+            (200, 40, 40) if c else (30, 130, 60),
+        )
+        for side, c in parts
+    ]
+    gap = font.get_height() // 3
+    total = sum(i.get_width() for i in imgs) + gap
+    x = (screen.get_width() - total) // 2
+    for img in imgs:
+        screen.blit(img, (x, gap))
+        x += img.get_width() + gap
+
+
 def run(
     camera: Camera,
     tracker: FaceTracker,
@@ -102,9 +126,18 @@ def run(
     pygame.init()
     pygame.display.set_caption("weyeland-preview")
     w, h = camera.size
-    screen = pygame.display.set_mode((w, h), pygame.RESIZABLE)
-    font = fonts.load(pygame, 17)
-    line_h = font.get_linesize()
+    # 4K のカメラでもウィンドウは大きくしすぎない
+    k = min(1.0, 1280 / w)
+    screen = pygame.display.set_mode((round(w * k), round(h * k)), pygame.RESIZABLE)
+    font_cache: dict[int, Any] = {}
+
+    def font_of(size: int) -> Any:
+        if size not in font_cache:
+            font_cache[size] = fonts.load(pygame, size)
+        return font_cache[size]
+
+    font = font_of(17)
+    last_state: tuple[bool, bool] | None = None
     mirror = True
     eyes = Indicator(min_range=0.03)
     head = Indicator(min_range=0.15)
@@ -133,6 +166,7 @@ def run(
             )
         screen.blit(font.render(label, True, (200, 200, 200)), (x0 + 6, y0 + 4))
 
+    line_h = font.get_linesize()
     try:
         while True:
             recenter = False
@@ -173,6 +207,10 @@ def run(
                 state = {False: "開", True: "閉"}
                 how = "学習済み" if eye_model else "しきい値"
                 lines.append(f"目  左 {state[lc]}  右 {state[rc]}  ({how}で判定)")
+                eye_state = (lc, rc)
+                if eye_state != last_state:
+                    print(f"目: 左 {state[lc]}  右 {state[rc]}", file=sys.stderr)
+                    last_state = eye_state
                 if last_gesture is not None and t - last_gesture[0] < 2.0:
                     lines.append(f"ジェスチャ {last_gesture[1]}")
                 if estimator is not None:
@@ -189,6 +227,10 @@ def run(
             screen = pygame.display.get_surface() or screen
             sw, sh = screen.get_size()
             screen.blit(pygame.transform.smoothscale(surf, (sw, sh)), (0, 0))
+            font = font_of(max(17, sh // 32))
+            line_h = font.get_linesize()
+            if obs is not None and last_state is not None:
+                _draw_eye_state(pygame, screen, font_of(max(32, sh // 9)), last_state)
             for n, s in enumerate(lines):
                 img = font.render(s, True, (255, 255, 0), (0, 0, 0))
                 screen.blit(img, (8, 8 + n * line_h))

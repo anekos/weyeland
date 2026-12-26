@@ -33,7 +33,7 @@ from weyeland.hyprland import Hyprland, HyprlandError
 from weyeland.tracker import FaceTracker, Observation
 
 PROMPTS = {
-    "open": "両目を開けて、点を目で追ってください",
+    "open": "両目を開けたまま、ピピッと鳴るまで (8 秒)、全部のモニタをゆっくり見回してください",
     "left": "左目 (自分から見て左) を閉じて、点を目で追ってください",
     "right": "右目 (自分から見て右) を閉じて、点を目で追ってください",
     "both": "両目を閉じて、ピピッと鳴ったら開けてください",
@@ -56,6 +56,12 @@ class Params:
     """記録の最初の、目を閉じきっていないかもしれない時間 [秒]"""
     both_record: float = 1.6
     """両目を閉じる段は画面が見えないので短くする [秒]。終わりは音で知らせる"""
+    open_record: float = 8.0
+    """両目を開ける段は、ほかのモニタも見回すので長くする [秒]。
+
+    見上げたり見下ろしたりするとまぶたの形と頭の向きが変わるので、それも「開いている」として
+    学習させないと、カメラから離れたモニタを見たときに閉じていると誤判定する。
+    """
 
 
 @dataclass
@@ -147,7 +153,7 @@ def _step(
 ) -> tuple[Segment, float]:
     """指示を出して Space を待ち、数えてから記録する。"""
     pg = d.pg
-    record = p.both_record if label == "both" else p.record
+    record = {"both": p.both_record, "open": p.open_record}.get(label, p.record)
     seg = Segment(label, [])
     start: float | None = None
     """Space を押した時刻"""
@@ -166,7 +172,8 @@ def _step(
             beeper.play("end")
             break
         d.clear()
-        d.dot(*d.frac_to_px(*_dot_position(clock)), 10)
+        if label != "open":
+            d.dot(*d.frac_to_px(*_dot_position(clock)), 10)
         if start is None:
             items = [
                 (f"次: {PROMPTS[label]}", WARN, False),

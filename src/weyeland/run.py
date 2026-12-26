@@ -357,8 +357,10 @@ def run(
                         print(
                             f"gesture: {gesture.kind.value} -> {what}", file=sys.stderr
                         )
-            if any(closed):
-                # 片目でも閉じている間は、視線の推定が狂うので使わない
+            if all(closed):
+                # 両目を閉じている間は、視線を推定できない。片目だけのときは使う
+                # (見上げたときなどに片目を閉じていると誤判定して、視線が途切れないように。
+                # 本当のウインクで少しずれても、フォーカスの判定は 8 割で足りる)
                 continue
 
             g = estimator.update(obs)

@@ -112,6 +112,38 @@ class WindowDwell:
         self._history.clear()
 
 
+def focus_step(
+    hypr: Hyprland,
+    windows: WindowCache,
+    dwell: WindowDwell,
+    t: float,
+    x: float,
+    y: float,
+) -> Client | None:
+    """視線の点を 1 つ数え、見続けていたウィンドウにフォーカスを移す。移したらそれを返す。"""
+    windows.refresh(t)
+    here = client_at(windows.clients, x, y, windows.monitors)
+    address = dwell.update(t, here.address if here else None)
+    # 履歴にあるウィンドウは、一覧を取り直したあとでは閉じたり special が
+    # 閉じたりして見えなくなっていることがある。今の視線の下にあるものに限る
+    if here is None or address != here.address:
+        return None
+    active = windows.active()
+    if active is not None and here.address == active.address:
+        return None
+    # 失敗しても毎フレーム送り直さないよう、履歴を捨てて数え直す
+    dwell.reset()
+    # 一覧は最大 interval 秒古い。表示されていない special のウィンドウにフォーカスすると、
+    # Hyprland はその special をフォーカス中のモニタで開いてしまうので、送る直前に確かめ直す
+    windows.refresh(t, force=True)
+    fresh = client_at(windows.clients, x, y, windows.monitors)
+    if fresh is None or fresh.address != here.address:
+        return None
+    hypr.focus_window(here.address)
+    windows.refresh(t, force=True)
+    return here
+
+
 def _gaze_json(g: GazePoint, f: Fixation | None) -> dict[str, Any]:
     d: dict[str, Any] = {
         "type": "gaze",
@@ -209,19 +241,9 @@ def run(
                         last_cursor = (x, y)
 
                 if opts.focus and windows is not None:
-                    windows.refresh(t)
-                    here = client_at(windows.clients, g.x, g.y)
-                    address = dwell.update(t, here.address if here else None)
-                    active = windows.active()
-                    if address and (active is None or address != active.address):
-                        # 失敗しても毎フレーム送り直さないよう、履歴を捨てて数え直す
-                        dwell.reset()
-                        target = next(
-                            c for c in windows.clients if c.address == address
-                        )
-                        hypr.focus_window(address)
-                        windows.refresh(t, force=True)
-                        print(f"focus: {target.title}", file=sys.stderr)
+                    focused = focus_step(hypr, windows, dwell, t, g.x, g.y)
+                    if focused:
+                        print(f"focus: {focused.title}", file=sys.stderr)
             except HyprlandError as e:
                 print(f"warning: {e}", file=sys.stderr)
     except KeyboardInterrupt:

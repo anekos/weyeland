@@ -1,4 +1,5 @@
-from weyeland.run import WindowDwell
+from weyeland.hyprland import Client, Monitor
+from weyeland.run import WindowCache, WindowDwell, focus_step
 
 FPS = 30
 
@@ -36,3 +37,124 @@ def test_reset_restarts_count() -> None:
     assert results[-1] == "a"
     dwell.reset()
     assert dwell.update(20 / FPS, "a") is None
+
+
+class _FakeHypr:
+    def __init__(self, clients: list[Client]) -> None:
+        self.clients_json = clients
+        self.focused: list[str] = []
+
+    def monitors(self) -> list[Monitor]:
+        return [Monitor.from_json(MONITOR)]
+
+    def clients(self) -> list[Client]:
+        return list(self.clients_json)
+
+    def focus_window(self, address: str) -> None:
+        self.focused.append(address)
+
+
+MONITOR = {
+    "name": "DP-1",
+    "x": 0,
+    "y": 0,
+    "width": 2000,
+    "height": 1000,
+    "scale": 1.0,
+    "transform": 0,
+    "focused": True,
+    "activeWorkspace": {"id": 1, "name": "1"},
+    "specialWorkspace": {"name": ""},
+}
+
+
+def _win(addr: str, x: int, fh: int) -> Client:
+    return Client.from_json(
+        {
+            "address": addr,
+            "at": [x, 0],
+            "size": [1000, 1000],
+            "workspace": {"name": "1"},
+            "floating": False,
+            "focusHistoryID": fh,
+            "mapped": True,
+            "hidden": False,
+            "pid": 1,
+            "title": addr,
+        }
+    )
+
+
+def _setup(clients: list[Client]) -> tuple[_FakeHypr, WindowCache, WindowDwell]:
+    hypr = _FakeHypr(clients)
+    windows = WindowCache(hypr, interval=0.0)  # type: ignore[arg-type]
+    return hypr, windows, WindowDwell(0.5)
+
+
+def test_focus_step_focuses_window_looked_at() -> None:
+    hypr, windows, dwell = _setup([_win("0xa", 0, 0), _win("0xb", 1000, 1)])
+    for i in range(30):
+        focus_step(hypr, windows, dwell, i / FPS, 1500, 500)  # type: ignore[arg-type]
+    assert hypr.focused == ["0xb"]
+
+
+def test_focus_step_window_vanished_from_history() -> None:
+    # 0xb を見続けている間に 0xb が消えた (閉じた、special が閉じた) 。落ちずに何もしない
+    hypr, windows, dwell = _setup([_win("0xa", 0, 0), _win("0xb", 1000, 1)])
+    for i in range(14):
+        focus_step(hypr, windows, dwell, i / FPS, 1500, 500)  # type: ignore[arg-type]
+    hypr.clients_json = [_win("0xa", 0, 0)]
+    for i in range(14, 30):
+        focus_step(hypr, windows, dwell, i / FPS, 1500, 500)  # type: ignore[arg-type]
+    assert hypr.focused == []
+
+
+def _special_win(addr: str) -> Client:
+    return Client.from_json(
+        {
+            "address": addr,
+            "at": [1000, 0],
+            "size": [1000, 1000],
+            "workspace": {"name": "special:term"},
+            "floating": False,
+            "focusHistoryID": 3,
+            "mapped": True,
+            "hidden": False,
+            "pid": 1,
+            "title": addr,
+        }
+    )
+
+
+class _SpecialHypr(_FakeHypr):
+    def __init__(self, clients: list[Client]) -> None:
+        super().__init__(clients)
+        self.special = "special:term"
+
+    def monitors(self) -> list[Monitor]:
+        return [
+            Monitor.from_json({**MONITOR, "specialWorkspace": {"name": self.special}})
+        ]
+
+
+def test_focus_step_rechecks_special_before_focusing() -> None:
+    # special を出している間に見始め、フォーカスする直前に special が閉じられた
+    hypr = _SpecialHypr([_win("0xa", 0, 0), _special_win("0xs")])
+    windows = WindowCache(hypr, interval=10.0)  # type: ignore[arg-type]
+    dwell = WindowDwell(0.5)
+    windows.refresh(0.0, force=True)
+    for i in range(14):
+        focus_step(hypr, windows, dwell, i / FPS, 1500, 500)  # type: ignore[arg-type]
+    hypr.special = ""  # 一覧のキャッシュはまだ古いまま
+    for i in range(14, 30):
+        focus_step(hypr, windows, dwell, i / FPS, 1500, 500)  # type: ignore[arg-type]
+    assert hypr.focused == []
+
+
+def test_focus_step_focuses_visible_special() -> None:
+    hypr = _SpecialHypr([_win("0xa", 0, 0), _special_win("0xs")])
+    windows = WindowCache(hypr, interval=10.0)  # type: ignore[arg-type]
+    dwell = WindowDwell(0.5)
+    for i in range(30):
+        focus_step(hypr, windows, dwell, i / FPS, 1500, 500)  # type: ignore[arg-type]
+    assert hypr.focused == ["0xs"]

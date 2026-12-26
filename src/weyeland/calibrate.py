@@ -328,7 +328,8 @@ def _wait_start(d: Display, frames: Iterator[Observation | None], message: str) 
         d.block(
             [
                 (message, FG, False),
-                ("頭を動かさずに、赤い点を目で追ってください", FG, False),
+                ("いつもどおり自然に、赤い点を見てください", FG, False),
+                ("頭が動いても構いません", DIM, True),
                 ("Space: 開始    Esc: 中止", DIM, True),
             ],
             0.5,

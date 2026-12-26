@@ -22,10 +22,12 @@ if TYPE_CHECKING:
 
 @dataclass
 class CameraArgs:
-    device: str
-    width: int
-    height: int
-    fps: int
+    """コマンドラインで指定したカメラの値。None は指定なし (設定ファイルか既定値を使う)"""
+
+    device: str | None
+    width: int | None
+    height: int | None
+    fps: int | None
 
 
 def _fail(message: str) -> NoReturn:
@@ -39,24 +41,30 @@ def camera_options[F: Callable[..., Any]](f: F) -> F:
         click.option(
             "--camera",
             "device",
-            default="/dev/video0",
-            show_default=True,
-            help="カメラのデバイス、番号、または動画ファイル",
+            help="カメラのデバイス、番号、または動画ファイル  [既定: /dev/video0]",
         ),
         click.option(
-            "--width", type=int, default=1280, show_default=True, help="取り込む幅"
+            "--width",
+            type=click.IntRange(min=1),
+            help="取り込む幅  [既定: 設定ファイル、なければ --fps を出せるいちばん大きい解像度]",
         ),
+        click.option("--height", type=click.IntRange(min=1), help="取り込む高さ"),
         click.option(
-            "--height", type=int, default=720, show_default=True, help="取り込む高さ"
-        ),
-        click.option(
-            "--fps", type=int, default=30, show_default=True, help="フレームレート"
+            "--fps", type=click.IntRange(min=1), help="フレームレート  [既定: 30]"
         ),
     ]
 
     # wraps は __dict__ も写すので、内側で付けた click のオプションも残る
     @functools.wraps(f)
-    def wrapper(device: str, width: int, height: int, fps: int, **kw: Any) -> Any:
+    def wrapper(
+        device: str | None,
+        width: int | None,
+        height: int | None,
+        fps: int | None,
+        **kw: Any,
+    ) -> Any:
+        if (width is None) != (height is None):
+            _fail("--width と --height は両方指定する")
         return f(camera=CameraArgs(device, width, height, fps), **kw)
 
     for option in reversed(options):
@@ -119,15 +127,35 @@ def _hyprland(required: bool) -> "Hyprland | None":
         return None
 
 
+def _camera_settings(args: CameraArgs, config: "Config | None") -> CameraArgs:
+    """コマンドライン、設定ファイルの [camera]、既定値の順に決める。
+
+    解像度は幅と高さを組で決める。どちらにもなければ None (カメラの最大) のまま。
+    """
+    from weyeland.config import CameraConfig
+
+    c = config.camera if config else CameraConfig()
+    device = args.device or c.device or "/dev/video0"
+    fps = args.fps or c.fps or 30
+    if args.width is not None:
+        return CameraArgs(device, args.width, args.height, fps)
+    return CameraArgs(device, c.width, c.height, fps)
+
+
 def _with_camera(
-    args: CameraArgs, body: "Callable[[Camera, FaceTracker], int]"
+    args: CameraArgs,
+    body: "Callable[[Camera, FaceTracker], int]",
+    config: "Config | None",
 ) -> NoReturn:
     """カメラと FaceTracker を開いて body を実行し、その終了コードで終わる。"""
     from weyeland.camera import Camera, CameraError
     from weyeland.tracker import FaceTracker
 
+    a = _camera_settings(args, config)
+    assert a.device is not None and a.fps is not None
     try:
-        camera = Camera(args.device, args.width, args.height, args.fps)
+        camera = Camera(a.device, a.width, a.height, a.fps)
+        click.echo(f"camera: {camera.describe()}", err=True)
         with camera, FaceTracker(paths.face_landmarker_path()) as tracker:
             code = body(camera, tracker)
     except CameraError as e:
@@ -200,7 +228,7 @@ def preview(ctx: click.Context, camera: CameraArgs) -> None:
         gestures = config.gestures if config else None
         return preview_.run(cam, tracker, estimator, gestures, _load_eye_model())
 
-    _with_camera(camera, body)
+    _with_camera(camera, body, config)
 
 
 @cli.command(short_help="点を目で追って視線モデルを作る")
@@ -273,6 +301,7 @@ def calibrate(
             monitor_names=list(monitors),
             all_monitors=all_monitors,
         ),
+        _load_config(None),
     )
 
 
@@ -323,6 +352,7 @@ def calibrate_eyes(
         lambda cam, tracker: calibrate_eyes_.run(
             cam, tracker, hypr, paths.eye_model_path(), monitor, params
         ),
+        _load_config(None),
     )
 
 
@@ -352,6 +382,7 @@ def check(ctx: click.Context, camera: CameraArgs, monitor: str | None) -> None:
     _with_camera(
         camera,
         lambda cam, tracker: calibrate_.check(cam, tracker, hypr, model, monitor),
+        _load_config(None),
     )
 
 
@@ -379,13 +410,15 @@ def check(ctx: click.Context, camera: CameraArgs, monitor: str | None) -> None:
     default=None,
     help="カーソルを動かす。値なしは fixation (注視したときだけ動かす)",
 )
-@click.option("--focus", is_flag=True, help="注視したウィンドウにフォーカスを移す")
+@click.option(
+    "--focus/--no-focus",
+    default=None,
+    help="注視したウィンドウにフォーカスを移す  [既定: 設定ファイルの focus.enabled]",
+)
 @click.option(
     "--focus-dwell",
-    type=float,
-    default=0.5,
-    show_default=True,
-    help="同じウィンドウをこの秒数見ていたらフォーカスを移す [秒]",
+    type=click.FloatRange(min=0),
+    help="同じウィンドウをこの秒数見ていたらフォーカスを移す [秒]  [既定: 0.5]",
 )
 @click.option(
     "--fixation-radius",
@@ -419,8 +452,8 @@ def run(
     min_cutoff: float,
     beta: float,
     cursor: str | None,
-    focus: bool,
-    focus_dwell: float,
+    focus: bool | None,
+    focus_dwell: float | None,
     fixation_radius: float,
     print_: bool,
     record: Path | None,
@@ -440,11 +473,22 @@ def run(
       weyeland run --config youtube          ~/.config/weyeland/youtube.toml を使う
     """
     from weyeland import run as run_
+    from weyeland.config import CameraConfig
     from weyeland.gaze import FilterParams
 
     config = _load_config(
         paths.named_config_path(config_name) if config_name is not None else None
     )
+    # 視線モデルは calibrate と同じカメラの設定で使いたいので、--config のファイルに
+    # [camera] がなければ、ほかのコマンドと同じく既定の設定ファイルのものを使う
+    camera_config = config
+    if config_name is not None and (config is None or config.camera == CameraConfig()):
+        camera_config = _load_config(None)
+    if focus is None:
+        focus = bool(config and config.focus.enabled)
+    if focus_dwell is None:
+        dwell = config.focus.dwell if config else None
+        focus_dwell = 0.5 if dwell is None else dwell
 
     model = _load_model(_model_path(ctx), required=True)
     assert model is not None
@@ -461,7 +505,11 @@ def run(
         config=config,
         eye_model=_load_eye_model(),
     )
-    _with_camera(camera, lambda cam, tracker: run_.run(cam, tracker, model, hypr, opts))
+    _with_camera(
+        camera,
+        lambda cam, tracker: run_.run(cam, tracker, model, hypr, opts),
+        camera_config,
+    )
 
 
 @cli.command(short_help="Hyprland との連携を診断する")

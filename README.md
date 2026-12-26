@@ -35,6 +35,22 @@ $ weyeland preview --camera /dev/video0
 
 カメラ映像に目のランドマークと特徴量が重なって表示される。Esc で終了する。
 
+取り込む解像度は、既定ではカメラが MJPG で 30 fps を出せるいちばん大きいものにする
+(`--fps` を変えればそれに合わせる)。実際の値は起動時に `camera: /dev/video0 3840x2160 MJPG 30fps`
+のように出る。重すぎるときは `--width 1920 --height 1080` のように指定するか、設定ファイルに書く。
+
+```toml
+# ~/.config/weyeland/config.toml
+[camera]
+device = "/dev/video0"
+width = 1920
+height = 1080
+fps = 30
+```
+
+どのコマンドもこの `[camera]` を使う。コマンドラインで指定したものが優先する。
+視線モデルは解像度を変えても動くが、ランドマークのぶれ方が変わるので、変えたら `calibrate` し直すとよい。
+
 ### 2. キャリブレーション
 
 ```console
@@ -108,6 +124,15 @@ bind = SUPER, G, exec, pkill -USR1 -f 'weyeland run'
 | `--beta` | 0.003 | 速い視線移動への追従の強さ |
 | `--fixation-radius` | 80 | 注視とみなす広がり (論理ピクセル) |
 | `--focus-dwell` | 0.5 | 同じウィンドウをこの秒数見ていたらフォーカスを移す。直近のこの秒数のうち 8 割の点がそのウィンドウに入っていればよい |
+
+`--focus` と `--focus-dwell` は設定ファイルにも書ける。書いておけば `--focus` を付けなくてよい
+(その回だけ止めるなら `--no-focus`)。
+
+```toml
+[focus]
+enabled = true
+dwell = 0.5
+```
 
 `--focus` で `focuswindow` を送ると、Hyprland の設定によってはカーソルがウィンドウの中央にワープする。
 いやなら `cursor:no_warps = true` にする。
@@ -213,6 +238,8 @@ class は `hyprctl clients` の `class` で確かめられる。
 設定ファイルを使い分けるときは、`--config` に名前かパスを渡す。
 `/` を含まなければ名前とみなして `~/.config/weyeland/NAME.toml` を読み、含めばそのパスを読む
 (今いるディレクトリのファイルは `./my.toml` と書く)。
+そのファイルに `[camera]` がなければ、`config.toml` の `[camera]` を使う
+(calibrate と同じ解像度で動かすため)。
 
 ```console
 $ weyeland run --config youtube       # ~/.config/weyeland/youtube.toml

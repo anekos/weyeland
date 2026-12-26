@@ -1,6 +1,14 @@
-"""設定ファイル (TOML)。ジェスチャごとに、フォーカス中のウィンドウに応じた動作を決める。
+"""設定ファイル (TOML)。カメラ、フォーカス、ジェスチャごとの動作を決める。
 
 例:
+
+    [camera]
+    width = 1920
+    height = 1080
+
+    [focus]
+    enabled = true
+    dwell = 0.5
 
     [gestures]
     long_blink = 0.4
@@ -73,9 +81,29 @@ class Bind:
 
 
 @dataclass(frozen=True)
+class CameraConfig:
+    """[camera]。省いた値は、コマンドラインの既定値を使う"""
+
+    device: str | None = None
+    width: int | None = None
+    height: int | None = None
+    fps: int | None = None
+
+
+@dataclass(frozen=True)
+class FocusConfig:
+    """[focus]。run の --focus と --focus-dwell の既定値"""
+
+    enabled: bool | None = None
+    dwell: float | None = None
+
+
+@dataclass(frozen=True)
 class Config:
     gestures: GestureParams = field(default_factory=GestureParams)
     binds: tuple[Bind, ...] = ()
+    camera: CameraConfig = field(default_factory=CameraConfig)
+    focus: FocusConfig = field(default_factory=FocusConfig)
 
     def find(self, gesture: GestureKind, active: Client | None) -> Bind | None:
         return next((b for b in self.binds if b.matches(gesture, active)), None)
@@ -141,8 +169,58 @@ def _gestures(d: Any) -> GestureParams:
     return GestureParams(**{k: float(v) for k, v in d.items()})
 
 
+def _table(name: str, d: Any, known: set[str]) -> dict[str, Any]:
+    if not isinstance(d, dict):
+        raise ConfigError(f"{name}: must be a table")
+    unknown = set(d) - known
+    if unknown:
+        raise ConfigError(
+            f"{name}: unknown keys: {', '.join(sorted(unknown))}"
+            f" (known: {', '.join(sorted(known))})"
+        )
+    return d
+
+
+def _int(where: str, v: Any) -> int | None:
+    if v is None:
+        return None
+    if not isinstance(v, int) or isinstance(v, bool) or v <= 0:
+        raise ConfigError(f"{where}: must be a positive integer")
+    return v
+
+
+def _camera(d: Any) -> CameraConfig:
+    d = _table("camera", d, {"device", "width", "height", "fps"})
+    device = d.get("device")
+    if device is not None and not isinstance(device, str | int):
+        raise ConfigError("camera.device: must be a string (or a number)")
+    width = _int("camera.width", d.get("width"))
+    height = _int("camera.height", d.get("height"))
+    if (width is None) != (height is None):
+        raise ConfigError("camera: set both width and height, or neither")
+    return CameraConfig(
+        device=None if device is None else str(device),
+        width=width,
+        height=height,
+        fps=_int("camera.fps", d.get("fps")),
+    )
+
+
+def _focus(d: Any) -> FocusConfig:
+    d = _table("focus", d, {"enabled", "dwell"})
+    enabled = d.get("enabled")
+    if enabled is not None and not isinstance(enabled, bool):
+        raise ConfigError("focus.enabled: must be true or false")
+    dwell = d.get("dwell")
+    if dwell is not None and (
+        not isinstance(dwell, int | float) or isinstance(dwell, bool) or dwell < 0
+    ):
+        raise ConfigError("focus.dwell: must be a non-negative number [seconds]")
+    return FocusConfig(enabled=enabled, dwell=None if dwell is None else float(dwell))
+
+
 def parse(d: dict[str, Any]) -> Config:
-    unknown = set(d) - {"gestures", "bind"}
+    unknown = set(d) - {"gestures", "bind", "camera", "focus"}
     if unknown:
         raise ConfigError(f"unknown keys: {', '.join(sorted(unknown))}")
     binds = d.get("bind", [])
@@ -151,6 +229,8 @@ def parse(d: dict[str, Any]) -> Config:
     return Config(
         gestures=_gestures(d.get("gestures", {})),
         binds=tuple(_bind(i, b) for i, b in enumerate(binds)),
+        camera=_camera(d.get("camera", {})),
+        focus=_focus(d.get("focus", {})),
     )
 
 

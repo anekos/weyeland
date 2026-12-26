@@ -47,3 +47,28 @@ def test_config_name_or_path(monkeypatch, tmp_path: Path) -> None:
     assert paths.named_config_path("youtube.toml") == base / "youtube.toml"
     assert paths.named_config_path("./my.toml") == Path("./my.toml")
     assert paths.named_config_path("/etc/w.toml") == Path("/etc/w.toml")
+
+
+def test_camera_settings_precedence() -> None:
+    from weyeland.config import CameraConfig, Config
+    from weyeland.main import CameraArgs, _camera_settings
+
+    none = CameraArgs(None, None, None, None)
+    assert _camera_settings(none, None) == CameraArgs("/dev/video0", None, None, 30)
+    config = Config(camera=CameraConfig("/dev/video2", 1920, 1080, 60))
+    assert _camera_settings(none, config) == CameraArgs("/dev/video2", 1920, 1080, 60)
+    cli_args = CameraArgs(None, 640, 480, None)
+    assert _camera_settings(cli_args, config) == CameraArgs("/dev/video2", 640, 480, 60)
+
+
+def test_width_needs_height() -> None:
+    result = CliRunner().invoke(cli, ["preview", "--width", "1920"])
+    assert result.exit_code == 1
+    assert "--height" in result.output
+
+
+def test_focus_flag_is_tristate() -> None:
+    cmd = cli.commands["run"]
+    assert cmd.make_context("run", []).params["focus"] is None
+    assert cmd.make_context("run", ["--focus"]).params["focus"] is True
+    assert cmd.make_context("run", ["--no-focus"]).params["focus"] is False

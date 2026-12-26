@@ -2,7 +2,7 @@ from pathlib import Path
 
 import pytest
 
-from weyeland.config import ConfigError, load, parse
+from weyeland.config import CameraConfig, ConfigError, FocusConfig, load, parse
 from weyeland.gesture import GestureKind
 from weyeland.hyprland import Client
 
@@ -83,3 +83,30 @@ def test_toml_syntax_error_names_file(tmp_path: Path) -> None:
     p.write_text("[[bind]\n")
     with pytest.raises(ConfigError, match="config.toml"):
         load(p)
+
+
+def test_camera_and_focus() -> None:
+    c = parse(
+        {
+            "camera": {"device": "/dev/video2", "width": 1920, "height": 1080},
+            "focus": {"enabled": True, "dwell": 0.3},
+        }
+    )
+    assert c.camera == CameraConfig("/dev/video2", 1920, 1080, None)
+    assert c.focus == FocusConfig(True, 0.3)
+    assert parse({"camera": {"device": 1}}).camera.device == "1"
+
+
+@pytest.mark.parametrize(
+    ("d", "message"),
+    [
+        ({"camera": {"width": 1920}}, "both width and height"),
+        ({"camera": {"fps": 0}}, "camera.fps"),
+        ({"camera": {"zoom": 2}}, "unknown keys: zoom"),
+        ({"focus": {"enabled": "yes"}}, "focus.enabled"),
+        ({"focus": {"dwell": -1}}, "focus.dwell"),
+    ],
+)
+def test_camera_and_focus_errors(d: dict, message: str) -> None:
+    with pytest.raises(ConfigError, match=message):
+        parse(d)

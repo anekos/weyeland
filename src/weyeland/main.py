@@ -1,0 +1,354 @@
+"""weyeland の CLI。"""
+
+import functools
+import sys
+from collections.abc import Callable
+from dataclasses import dataclass
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, NoReturn
+
+import click
+
+from weyeland import paths
+
+if TYPE_CHECKING:
+    from weyeland.camera import Camera
+    from weyeland.hyprland import Hyprland
+    from weyeland.model import GazeModel
+    from weyeland.tracker import FaceTracker
+
+
+@dataclass
+class CameraArgs:
+    device: str
+    width: int
+    height: int
+    fps: int
+
+
+def _fail(message: str) -> NoReturn:
+    click.echo(f"error: {message}", err=True)
+    sys.exit(1)
+
+
+def camera_options[F: Callable[..., Any]](f: F) -> F:
+    """カメラの共通オプションを足し、CameraArgs にまとめて `camera` 引数で渡す。"""
+    options = [
+        click.option(
+            "--camera",
+            "device",
+            default="/dev/video0",
+            show_default=True,
+            help="カメラのデバイス、番号、または動画ファイル",
+        ),
+        click.option("--width", type=int, default=1280, show_default=True),
+        click.option("--height", type=int, default=720, show_default=True),
+        click.option("--fps", type=int, default=30, show_default=True),
+    ]
+
+    # wraps は __dict__ も写すので、内側で付けた click のオプションも残る
+    @functools.wraps(f)
+    def wrapper(device: str, width: int, height: int, fps: int, **kw: Any) -> Any:
+        return f(camera=CameraArgs(device, width, height, fps), **kw)
+
+    for option in reversed(options):
+        wrapper = option(wrapper)
+    return wrapper  # type: ignore[return-value]
+
+
+def _model_path(ctx: click.Context) -> Path:
+    path: Path | None = ctx.obj
+    return path or paths.gaze_model_path()
+
+
+def _load_model(path: Path, required: bool) -> "GazeModel | None":
+    from weyeland.model import GazeModel
+
+    if path.exists():
+        return GazeModel.load(path)
+    if required:
+        _fail(f"{path} not found; run `weyeland calibrate` first")
+    return None
+
+
+def _hyprland(required: bool) -> "Hyprland | None":
+    from weyeland.hyprland import Hyprland, HyprlandError
+
+    try:
+        return Hyprland()
+    except HyprlandError as e:
+        if required:
+            _fail(str(e))
+        click.echo(f"warning: {e}", err=True)
+        return None
+
+
+def _with_camera(
+    args: CameraArgs, body: "Callable[[Camera, FaceTracker], int]"
+) -> NoReturn:
+    """カメラと FaceTracker を開いて body を実行し、その終了コードで終わる。"""
+    from weyeland.camera import Camera, CameraError
+    from weyeland.tracker import FaceTracker
+
+    try:
+        camera = Camera(args.device, args.width, args.height, args.fps)
+        with camera, FaceTracker(paths.face_landmarker_path()) as tracker:
+            code = body(camera, tracker)
+    except CameraError as e:
+        _fail(str(e))
+    sys.exit(code)
+
+
+@click.group(context_settings={"help_option_names": ["-h", "--help"]})
+@click.option(
+    "--model",
+    type=click.Path(path_type=Path, dir_okay=False),
+    default=None,
+    help=f"視線モデルのパス (既定: {paths.gaze_model_path()})",
+)
+@click.pass_context
+def cli(ctx: click.Context, model: Path | None) -> None:
+    """USB カメラから視線を推定し、Hyprland の画面座標に変換する。"""
+    ctx.obj = model
+
+
+@cli.command()
+@camera_options
+@click.pass_context
+def preview(ctx: click.Context, camera: CameraArgs) -> None:
+    """カメラ映像とランドマーク、特徴量を表示する。"""
+    from weyeland import preview as preview_
+    from weyeland.gaze import GazeEstimator
+
+    model = _load_model(_model_path(ctx), required=False)
+    hypr = _hyprland(required=False)
+
+    def body(cam: "Camera", tracker: "FaceTracker") -> int:
+        monitors = hypr.monitors() if hypr else []
+        estimator = GazeEstimator(model, monitors) if model else None
+        return preview_.run(cam, tracker, estimator)
+
+    _with_camera(camera, body)
+
+
+@cli.command()
+@camera_options
+@click.option(
+    "--grid", type=int, default=3, show_default=True, help="ターゲットを N×N 個並べる"
+)
+@click.option(
+    "--dwell", type=float, default=1.6, show_default=True, help="1 点を見る秒数"
+)
+@click.option("--reset", is_flag=True, help="これまでのサンプルを消してから始める")
+@click.option(
+    "--monitor",
+    "monitors",
+    multiple=True,
+    metavar="NAME",
+    help="キャリブレーションするモニタ (複数指定可)。既定はフォーカスしているモニタ",
+)
+@click.option(
+    "--all",
+    "all_monitors",
+    is_flag=True,
+    help="すべてのモニタを順にキャリブレーションする",
+)
+@click.option(
+    "--refit",
+    is_flag=True,
+    help="カメラを使わず、保存済みのサンプルからモデルを学習し直す",
+)
+@click.pass_context
+def calibrate(
+    ctx: click.Context,
+    camera: CameraArgs,
+    grid: int,
+    dwell: float,
+    reset: bool,
+    monitors: tuple[str, ...],
+    all_monitors: bool,
+    refit: bool,
+) -> None:
+    """キャリブレーションする。モニタごとに実行するとサンプルが追記される。"""
+    from weyeland import calibrate as calibrate_
+
+    model_path = _model_path(ctx)
+    if refit:
+        sys.exit(calibrate_.refit(paths.samples_path(), model_path))
+
+    hypr = _hyprland(required=False)
+    params = calibrate_.Params(grid=grid, dwell=dwell)
+    _with_camera(
+        camera,
+        lambda cam, tracker: calibrate_.run(
+            cam,
+            tracker,
+            hypr,
+            paths.samples_path(),
+            model_path,
+            params,
+            reset,
+            monitor_names=list(monitors),
+            all_monitors=all_monitors,
+        ),
+    )
+
+
+@cli.command()
+@camera_options
+@click.option(
+    "--monitor",
+    metavar="NAME",
+    help="確認画面を出すモニタ。既定はフォーカスしているモニタ",
+)
+@click.pass_context
+def check(ctx: click.Context, camera: CameraArgs, monitor: str | None) -> None:
+    """キャリブレーションせずに、保存済みのモデルで最後の確認画面だけを出す。"""
+    from weyeland import calibrate as calibrate_
+
+    model = _load_model(_model_path(ctx), required=True)
+    assert model is not None
+    hypr = _hyprland(required=False)
+    _with_camera(
+        camera,
+        lambda cam, tracker: calibrate_.check(cam, tracker, hypr, model, monitor),
+    )
+
+
+@cli.command()
+@camera_options
+@click.option(
+    "--min-cutoff",
+    type=float,
+    default=0.4,
+    show_default=True,
+    help="平滑化: 静止時のカットオフ周波数 [Hz]。小さいほど滑らか",
+)
+@click.option(
+    "--beta",
+    type=float,
+    default=0.003,
+    show_default=True,
+    help="平滑化: 速い動きへの追従の強さ",
+)
+@click.option(
+    "--cursor",
+    type=click.Choice(["fixation", "continuous"]),
+    is_flag=False,
+    flag_value="fixation",
+    default=None,
+    help="カーソルを動かす。値なしは fixation (注視したときだけ動かす)",
+)
+@click.option("--focus", is_flag=True, help="注視したウィンドウにフォーカスを移す")
+@click.option(
+    "--focus-dwell",
+    type=float,
+    default=0.6,
+    show_default=True,
+    help="フォーカスを移すまでの注視時間 [秒]",
+)
+@click.option(
+    "--fixation-radius",
+    type=float,
+    default=80.0,
+    show_default=True,
+    help="注視とみなす広がり [論理ピクセル]",
+)
+@click.option(
+    "--print", "print_", is_flag=True, help="視線座標を JSON Lines で stdout に出す"
+)
+@click.option(
+    "--record",
+    type=click.Path(path_type=Path, dir_okay=False),
+    help="視線座標を JSON Lines で追記する",
+)
+@click.pass_context
+def run(
+    ctx: click.Context,
+    camera: CameraArgs,
+    min_cutoff: float,
+    beta: float,
+    cursor: str | None,
+    focus: bool,
+    focus_dwell: float,
+    fixation_radius: float,
+    print_: bool,
+    record: Path | None,
+) -> None:
+    """視線を推定し続ける。"""
+    from weyeland import run as run_
+    from weyeland.gaze import FilterParams
+
+    model = _load_model(_model_path(ctx), required=True)
+    assert model is not None
+    hypr = _hyprland(required=bool(cursor or focus))
+    opts = run_.Options(
+        cursor=cursor,
+        focus=focus,
+        focus_dwell=focus_dwell,
+        fixation_radius=fixation_radius,
+        print_=print_,
+        record=record,
+        filter=FilterParams(min_cutoff=min_cutoff, beta=beta),
+    )
+    _with_camera(camera, lambda cam, tracker: run_.run(cam, tracker, model, hypr, opts))
+
+
+@cli.command()
+def doctor() -> None:
+    """Hyprland との連携 (ウィンドウ移動、フォーカス、全画面、カーソル) を試して報告する。"""
+    from weyeland import doctor as doctor_
+    from weyeland.hyprland import Hyprland, HyprlandError
+
+    try:
+        code = doctor_.run(Hyprland())
+    except HyprlandError as e:
+        _fail(str(e))
+    sys.exit(code)
+
+
+@cli.command()
+@click.argument("record", type=click.Path(path_type=Path, exists=True, dir_okay=False))
+@click.option(
+    "-o",
+    "--output",
+    type=click.Path(path_type=Path, dir_okay=False),
+    default=Path("heatmap.png"),
+    show_default=True,
+)
+@click.option(
+    "--scale", type=float, default=0.5, show_default=True, help="出力画像の縮尺"
+)
+@click.option(
+    "--sigma",
+    type=float,
+    default=40.0,
+    show_default=True,
+    help="ぼかしの幅 [論理ピクセル]",
+)
+@click.option("--fixations-only", is_flag=True, help="注視中の点だけを使う")
+@click.option(
+    "--background",
+    type=click.Path(path_type=Path, exists=True, dir_okay=False),
+    help="背景にする画像 (例: grim で撮った全画面のスクリーンショット)",
+)
+def heatmap(
+    record: Path,
+    output: Path,
+    scale: float,
+    sigma: float,
+    fixations_only: bool,
+    background: Path | None,
+) -> None:
+    """記録からヒートマップの画像を作る。"""
+    from weyeland import heatmap as heatmap_
+
+    sys.exit(heatmap_.run(record, output, scale, sigma, fixations_only, background))
+
+
+def main() -> None:
+    cli()
+
+
+if __name__ == "__main__":
+    main()
